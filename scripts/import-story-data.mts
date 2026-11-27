@@ -24,11 +24,11 @@
  * Safe to run again: it overwrites the story fields and replaces only packs it imported itself
  * that nobody has confirmed yet. Free tags people added are never touched.
  */
-import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
+import { fileSlideId } from '../features/slide-vault/server/slide-ids';
 
 const args = process.argv.slice(2);
 const opt = (name: string) => {
@@ -149,9 +149,9 @@ const slidesByDeck = new Map<string, Slide[]>();
 for (const s of slides) slidesByDeck.set(s.deck_id, [...(slidesByDeck.get(s.deck_id) ?? []), s]);
 const deckById = new Map(decks.map((d) => [d.id, d]));
 
-const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 // Same rule as scripts/ingest.mts on the storyboard branch: ver_ + first 16 of the file's SHA-256.
-const storyboardId = (fileHash: string, n: number) => `sld_${sha(`ver_${fileHash.slice(0, 16)}:${n}`).slice(0, 16)}`;
+// The storyboard's local library ids, by the rule ingest and the look importer share (slide-ids.ts; Alina's review #37).
+const storyboardId = fileSlideId;
 const norm = (s: string) => s.toLowerCase().replace(/\.(pptx|pdf)$/i, '').replace(/[^a-z0-9]/g, '');
 const words = (s: string) => new Set(s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(' ').filter((w) => w.length >= 3));
 

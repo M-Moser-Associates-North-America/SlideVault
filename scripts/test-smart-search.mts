@@ -581,6 +581,16 @@ for (const [env, label] of [
   {
     // FD-99: the look files' slide id is made from the deck file's fingerprint and the slide number, so a look reaches its database row exactly.
     check(fileSlideId('ab'.repeat(32), 3) === 'sld_246fd399665f21eb' && fileSlideId('AB'.repeat(32), 3) === fileSlideId('ab'.repeat(32), 3) && fileSlideId('ab'.repeat(32), 4) !== fileSlideId('ab'.repeat(32), 3), 'look files: a slide id from the file fingerprint and slide number, whatever the letter case');
+    // Alina's review of PR #4, comment #37: one helper for these ids (slide-ids.ts). The values below were made with the
+    // three old copies before they were replaced, so a change to the rule fails here instead of silently breaking matches.
+    const { fileSlideId: sharedId, fileVersionId } = await import('../features/slide-vault/server/slide-ids');
+    const h = 'ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789';
+    check(sharedId(h, 3) === 'sld_bd016fcfd5d5eb85' && sharedId(h.toLowerCase(), 12) === 'sld_890d0a2dd8c6836e' && fileVersionId(h) === 'ver_abcdef0123456789', 'review #37: the shared slide-id rule gives the same ids as before (pinned values)', [sharedId(h, 3), sharedId(h.toLowerCase(), 12), fileVersionId(h)]);
+    check(fileSlideId === sharedId, 'review #37: the look files use the shared rule itself, not a copy');
+    const { readFileSync } = await import('node:fs');
+    const handMade = ['scripts/ingest.mts', 'scripts/import-story-data.mts', 'scripts/import-looks.mts', 'features/slide-vault/server/look-files.ts']
+      .filter((f) => /`sld_\$\{|`ver_\$\{/.test(readFileSync(new URL(`../${f}`, import.meta.url), 'utf8')));
+    check(handMade.length === 0, 'review #37: ingest, the look importer and the story importer build no slide id by hand (all use slide-ids.ts)', handMade);
     const looks = looksFromFiles({
       sorted: { a: { look: ['project photo'] }, b: { look: ['process diagram'] }, c: { look: ['big statement'] }, e: { look: [] } },
       clues: { a: { look: ['table'] } },

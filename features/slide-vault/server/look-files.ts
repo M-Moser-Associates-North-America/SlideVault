@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 
 /**
  * What each slide looks like ("map", "org chart", "table"), as the team's look tools write it to the data folder
@@ -35,11 +34,8 @@ export function looksFromFiles(files: { sorted?: Rows; clues?: Rows; visual?: Ro
 }
 
 /**
- * The id the look files (and the storyboard's local library) give a slide: made from the deck file's SHA-256 and
- * the slide number, the same rule as scripts/ingest.mts. The database keeps that SHA-256 for every uploaded deck
- * (decks.file_hash), so a slide in the files can be matched to its database row exactly, never by name.
+ * The id the look files (and the storyboard's local library) give a slide: the shared rule in slide-ids.ts, from the
+ * deck file's SHA-256 and the slide number. The database keeps that SHA-256 for every uploaded deck (decks.file_hash),
+ * so a slide in the files can be matched to its database row exactly, never by name.
  */
-export function fileSlideId(fileHash: string, slideNumber: number): string {
-  const sha = (s: string) => createHash('sha256').update(s).digest('hex');
-  return `sld_${sha(`ver_${fileHash.toLowerCase().slice(0, 16)}:${slideNumber}`).slice(0, 16)}`;
-}
+export { fileSlideId } from './slide-ids';

@@ -34,6 +34,7 @@ import { indexFile, type IndexedSource, type LibraryIndex } from '../features/sl
 import JSZip from 'jszip';
 import { deckTitle, extractSlides } from '../workers/slide-vault/processors/extract-text';
 import { renderPreviews } from '../workers/slide-vault/processors/render-previews';
+import { fileSlideId, fileVersionId } from '../features/slide-vault/server/slide-ids';
 
 const sha256 = (data: Uint8Array | string) => createHash('sha256').update(data).digest('hex');
 const humanize = (fileName: string) =>
@@ -113,8 +114,9 @@ async function main() {
   for (const fileName of files) {
     const bytes = new Uint8Array(readFileSync(path.join(libraryDir, fileName)));
     const hash = sha256(bytes);
-    const versionId = `ver_${hash.slice(0, 16)}`;
-    const slideId = (n: number) => `sld_${sha256(`${versionId}:${n}`).slice(0, 16)}`;
+    // One rule for these ids, shared with the look and story importers (slide-ids.ts; Alina's review #37).
+    const versionId = fileVersionId(hash);
+    const slideId = (n: number) => fileSlideId(hash, n);
 
     if (/\.pdf$/i.test(fileName)) {
       const deck = `pdf_${sha256(path.basename(fileName)).slice(0, 12)}`;
