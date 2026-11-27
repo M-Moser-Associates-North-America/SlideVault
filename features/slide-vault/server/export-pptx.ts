@@ -71,6 +71,17 @@ async function readRels(zip: JSZip, ownerPart: string): Promise<{ doc: Document;
   return { doc, rels };
 }
 
+/** Remove hyperlink actions (click / hover) that use one of these relationship ids; everything else is kept. */
+function removeLinksTo(slideXml: string, relIds: Set<string>): string {
+  const doc = parse(slideXml);
+  for (const name of ['hlinkClick', 'hlinkHover', 'hlinkMouseOver']) {
+    for (const el of elements(doc, 'http://schemas.openxmlformats.org/drawingml/2006/main', name)) {
+      if (relIds.has(el.getAttributeNS(NS.r, 'id') ?? '')) el.parentNode!.removeChild(el);
+    }
+  }
+  return serialize(doc);
+}
+
 export type SourceSlide = { number: number; part: string; hidden: boolean };
 
 /** Ordered slide list of a deck, as PowerPoint shows it (1-based numbers). */
@@ -126,19 +137,30 @@ export async function exportSelectedSlides(
   zip.file(presPart, serialize(presDoc));
   zip.file(relsPathFor(presPart), serialize(presRels.doc));
 
-  for (const relId of keptRelIds) {
-    const slidePart = resolveTarget(presPart, presRels.rels.find((r) => r.id === relId)!.target);
+  const keptSlideParts = new Set(
+    [...keptRelIds].map((relId) => resolveTarget(presPart, presRels.rels.find((r) => r.id === relId)!.target)),
+  );
+  for (const slidePart of keptSlideParts) {
     // A selected slide should be visible in the export even if it was hidden in the source.
-    const slideXml = await zip.file(slidePart)!.async('string');
-    zip.file(slidePart, slideXml.replace(/(<p:sld\b[^>]*?)\sshow="0"/, '$1'));
+    let slideXml = (await zip.file(slidePart)!.async('string')).replace(/(<p:sld\b[^>]*?)\sshow="0"/, '$1');
     const sr = await readRels(zip, slidePart);
-    if (!sr) continue;
-    for (const r of sr.rels) {
-      if (isCommentRel(r.type) || (!opts.includeNotes && r.type === REL_TYPE.notesSlide)) {
-        sr.doc.documentElement!.removeChild(r.el);
+    if (sr) {
+      // A selected slide can link to another slide (a "jump to slide" hyperlink or action button). A link to
+      // an unselected slide would carry that slide, its notes and media into the file, so the link is cut and
+      // the click action that used it is removed; the text or shape stays, it just stops being a link.
+      // Links to slides that are in this export keep working (Alina's PR #4 review, comment #5).
+      const cutLinkIds = new Set<string>();
+      for (const r of sr.rels) {
+        const toUnselectedSlide = r.type === REL_TYPE.slide && !r.external && !keptSlideParts.has(resolveTarget(slidePart, r.target));
+        if (toUnselectedSlide) cutLinkIds.add(r.id);
+        if (toUnselectedSlide || isCommentRel(r.type) || (!opts.includeNotes && r.type === REL_TYPE.notesSlide)) {
+          sr.doc.documentElement!.removeChild(r.el);
+        }
       }
+      zip.file(relsPathFor(slidePart), serialize(sr.doc));
+      if (cutLinkIds.size) slideXml = removeLinksTo(slideXml, cutLinkIds);
     }
-    zip.file(relsPathFor(slidePart), serialize(sr.doc));
+    zip.file(slidePart, slideXml);
   }
 
   // Drop the source deck's cover thumbnail from the package root.
@@ -147,6 +169,14 @@ export async function exportSelectedSlides(
   zip.file('_rels/.rels', serialize(rootRels.doc));
 
   // ---- 3. garbage-collect unreachable parts ------------------------------------
+  // Only permitted dependencies are followed: a slide only if it was selected, and speaker notes only for a
+  // selected slide when notes are included. Layouts, masters, themes, media, charts and fonts are followed as
+  // before. So even a link that step 2 did not cut cannot pull an unselected slide or its notes back in.
+  const permitted = (owner: string, r: Rel, target: string) => {
+    if (r.type === REL_TYPE.slide) return keptSlideParts.has(target);
+    if (r.type === REL_TYPE.notesSlide) return !!opts.includeNotes && keptSlideParts.has(owner);
+    return !isCommentRel(r.type);
+  };
   const reachable = new Set<string>();
   const queue = [''];
   while (queue.length) {
@@ -156,6 +186,7 @@ export async function exportSelectedSlides(
     for (const r of rels.rels) {
       if (r.external) continue;
       const target = resolveTarget(owner, r.target);
+      if (!permitted(owner, r, target)) continue;
       if (!reachable.has(target) && zip.file(target)) {
         reachable.add(target);
         queue.push(target);

@@ -562,7 +562,6 @@ Documents/contracts changed: contracts/dto.ts (Provenance.archived), client/api.
 
 Revisit trigger: the server routes are live; M Moser decides who may archive and restore.
 
-
 ## FD-42: Families: slides that belong together are told together (2026-10-26)
 
 (FD-38 and FD-39 are Khushali's packs and archive; FD-40 and FD-41 are kept for Vince's renumbered decisions.)
@@ -1304,3 +1303,5 @@ Addendum to FD-107 (16 Nov 2026, Khushali): the filters ticked by hand search th
 
 Not changed: the slide preview, the phone filter and tag sheets' headers, and where toasts sit on each screen size (still in `slidevault-extras.css`).
 
+**Addendum 41 (25 Nov 2026, Schiffon): back-end answers to Alina's review of PR #4.** What changed and why, one item per review comment.
+- **Export keeps only the selected slides, even when a slide links to another (review #5).** A selected slide can hold a "jump to slide" hyperlink or action button. Export already cut the presentation's links to unselected slides, but its clean-up followed every remaining link, so a selected slide that linked to an unselected one carried that slide, its notes and its media into the file (unseen in PowerPoint, readable by unzipping). Two layers in `server/export-pptx.ts`: (1) a selected slide's link to an unselected slide is cut and the click or hover action that used it is removed; the text or shape stays, it just stops being a link, and links between selected slides keep working; (2) the clean-up follows only permitted dependencies: a slide only if selected, speaker notes only for a selected slide and only when notes are included, plus layouts, masters, themes, media, charts and fonts as before. Layer 1 keeps the file valid (no dangling link, no PowerPoint "repair"); layer 2 is the safety net if another path to a slide ever appears. `npm run test:export` adds a linked deck (slide 1 links to hidden slide 5, whose note says "never export", and to slide 4; slides 1 and 4 exported, notes off and on): 13 checks that slide 5 and its notes are physically absent, no broken or dangling references, the link to slide 4 still works. Before the change 8 of the 13 failed: slide 5 and its "never export" note were in the file with notes off and on.

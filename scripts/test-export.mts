@@ -90,6 +90,51 @@ const before = Object.fromEntries(readdirSync(FIXTURES).filter((f) => f.endsWith
   check((await brokenReferences(zip)) === 0, 'no broken internal references');
 }
 
+// --- 1b. a selected slide links to an unselected one (Alina's PR #4 review, comment #5) -----------------
+// Slide 1 gets two slide-jump hyperlinks: one to slide 5 (the hidden "pricing guidance" slide whose notes say
+// "never export") and one to slide 4. Only slides 1 and 4 are exported. Slide 5 and its notes must be
+// physically absent, with notes off AND on, and the link to slide 4 (which is exported) must keep working.
+{
+  const zip = await JSZip.loadAsync(load('northwind-capabilities.pptx'));
+  const relsPart = 'ppt/slides/_rels/slide1.xml.rels';
+  const rels = await zip.file(relsPart)!.async('string');
+  const slideRel = (id: string, n: number) =>
+    `<Relationship Id="${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="../slides/slide${n}.xml"/>`;
+  zip.file(relsPart, rels.replace('</Relationships>', `${slideRel('rIdJump5', 5)}${slideRel('rIdJump4', 4)}</Relationships>`));
+  const jump = (id: string) => `<a:hlinkClick r:id="${id}" action="ppaction://hlinksldjump"/></a:rPr>`;
+  let n = 0;
+  const slide1 = (await zip.file('ppt/slides/slide1.xml')!.async('string')).replace(/<\/a:rPr>/g, (m) =>
+    ++n === 1 ? jump('rIdJump5') : n === 2 ? jump('rIdJump4') : m,
+  );
+  zip.file('ppt/slides/slide1.xml', slide1);
+  const linked = await zip.generateAsync({ type: 'uint8array' });
+  check(n >= 2 && (await listSlides(linked)).length === 6, 'test deck: slide 1 links to slides 5 and 4');
+
+  for (const includeNotes of [false, true]) {
+    const label = includeNotes ? '(notes on)' : '(notes off)';
+    const out = await JSZip.loadAsync(await exportSelectedSlides(linked, [1, 4], { includeNotes }));
+    const names = Object.keys(out.files);
+    const allXml = (await Promise.all(names.filter((x) => /\.(xml|rels)$/.test(x)).map((x) => out.file(x)!.async('string')))).join('\n');
+    check(names.filter((x) => /^ppt\/slides\/slide\d+\.xml$/.test(x)).length === 2, `linked deck: package physically contains only the 2 selected slides ${label}`);
+    check(!allXml.includes('pricing guidance'), `linked deck: the unselected linked slide is physically absent ${label}`);
+    check(!allXml.includes('never export'), `linked deck: the unselected slide's notes are physically absent ${label}`);
+    check((await brokenReferences(out)) === 0, `linked deck: no broken internal references ${label}`);
+
+    // Every r:id used in an exported slide must exist in that slide's own relationships (else PowerPoint "repairs").
+    const exported = await listSlides(await out.generateAsync({ type: 'uint8array' }));
+    let dangling = 0;
+    let keptJumps = 0;
+    for (const s of exported) {
+      const xml = await out.file(s.part)!.async('string');
+      const relXml = (await out.file(s.part.replace(/slides\/(slide\d+\.xml)$/, 'slides/_rels/$1.rels'))?.async('string')) ?? '';
+      for (const [, id] of xml.matchAll(/r:(?:id|embed|link)="([^"]+)"/g)) if (!relXml.includes(`Id="${id}"`)) dangling++;
+      keptJumps += (xml.match(/hlinksldjump/g) ?? []).length;
+    }
+    check(dangling === 0, `linked deck: no slide uses a link id that is not in its relationships ${label}`);
+    check(keptJumps === 1, `linked deck: the link to the exported slide 4 still works; the link to slide 5 is removed ${label}`);
+  }
+}
+
 // --- 2. native chart -----------------------------------------------------------------------------------
 {
   const out = await exportSelectedSlides(load('harbor-bank-proposal.pptx'), [3]);
