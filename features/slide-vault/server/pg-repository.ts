@@ -155,8 +155,15 @@ export async function fillEmptySlideLooks(deckId: string, looks: Map<number, str
      returning s.id`,
     [deckId, rows.map(([n]) => n), rows.map(([, l]) => JSON.stringify(l))],
   );
+  // Search keeps the looks for up to a minute; this tells it they changed, so a slide found only by how it looks is
+  // searchable the moment its upload finishes (Alina's review of PR #4, comment #9).
+  if (updated.length) looksVersion++;
   return updated.length;
 }
+
+let looksVersion = 0;
+/** Goes up each time this server saves slide looks (fillEmptySlideLooks), so a cache of the looks knows to read again. */
+export const slideLooksVersion = () => looksVersion;
 
 export async function markDeckReady(deckId: string, slideCount: number): Promise<void> {
   await sql(`update decks set status = 'ready', slide_count = $2, error = null where id = $1`, [deckId, slideCount]);

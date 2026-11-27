@@ -157,6 +157,19 @@ check(fin.includes('Workplace for an investment firm') && fin.includes('Team'), 
   const noLooks = (await smartSearchPg(groundFilters(standInPlan('maps', ctx), 'maps'), 20, { ...searchIntent('maps'), looks: [] })).map((r) => r.summary.title);
   check(noLooks.includes('Project road map') && !noLooks.includes('Global locations'), 'looks: with no looks passed, the search is by words as before', noLooks);
   check((await listSlideLooksPg()).size === 4, 'looks: the slides that have been looked at, by id');
+  // Alina's review of PR #4, comment #9: looks saved by an upload are searchable at once, though search keeps the looks
+  // for a minute. The route reads (and keeps) the looks, a new deck's slide gets the look "map" the way an upload saves
+  // it, and the very next search finds it by that look alone (its words never say map).
+  {
+    const { fillEmptySlideLooks } = await import('../features/slide-vault/server/pg-repository');
+    const routeTitles = async (q: string) => { resetRateLimits(); return ((await (await smartRoute.GET(new Request(`http://localhost/x?q=${encodeURIComponent(q)}`))).json()) as { data: { items: { slide: { title: string } }[] } }).data.items.map((i) => i.slide.title); };
+    await routeTitles('maps');
+    const D = await deck('Delta Studio', 2026, null, [{ title: 'Our offices', text: 'Forty cities on four continents' }]);
+    await fillEmptySlideLooks(D, new Map([[1, ['map']]]));
+    const after = await routeTitles('maps');
+    check(after.includes('Our offices'), 'review #9: a slide that matches only by its look is found right after its upload saves the look', after);
+    await sql('delete from decks where id = $1', [D]);
+  }
   await sql('delete from decks where id = $1', [L]);
 }
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll search-in-context checks passed');

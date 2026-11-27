@@ -669,5 +669,18 @@ for (const [env, label] of [
   }
 }
 
+// ---- The looks cache reads again as soon as looks change (Alina's review of PR #4, comment #9) -------------
+{
+  const { readOnceAMinute } = await import('../features/slide-vault/server/services/library-smart-search');
+  let clock = 0, version = 0, loads = 0;
+  const read = readOnceAMinute(async () => ++loads, () => version, () => clock);
+  await read(); await read();
+  check(loads === 1, 'review #9: within the minute and with no new looks, the looks are read once', loads);
+  version++; clock += 1_000;
+  check((await read()) === 2, 'review #9: once new looks are saved (version up), the next search reads them at once, not a minute later', loads);
+  clock += 61_000;
+  check((await read()) === 3, 'review #9: looks written elsewhere (looks:import) are still read within the minute', loads);
+}
+
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll smart search checks passed');
 process.exit(failures ? 1 : 0);

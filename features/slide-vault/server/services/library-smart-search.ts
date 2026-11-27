@@ -30,7 +30,7 @@ import type { StoryBeat, StoryRefineRequest, StoryRefineResult, StoryboardSlide 
 import { suggestDeckFacts, type DeckSuggestionResult } from './suggest-deck';
 import { learnedForTopics } from '../story-feedback';
 import { learnedScore, searchLearning, sinks, slideLikes, type SearchLearned } from '../search-feedback';
-import { isInternalOnly, listDeckSlidesPg, listSlideLooksPg, type DeckSlidesPg } from '../pg-repository';
+import { isInternalOnly, listDeckSlidesPg, listSlideLooksPg, slideLooksVersion, type DeckSlidesPg } from '../pg-repository';
 import type { SlideSummary, StoryUserRole } from '../../contracts/dto';
 import { FILE_CLUE_LOOKS } from '../../../../workers/slide-vault/processors/file-clues';
 
@@ -90,24 +90,40 @@ async function uploadedDecks(): Promise<{ sources: DeckSlidesPg[] }> {
 const currentUploads = () => uploads?.library ?? NO_UPLOADS;
 
 /**
- * What uploaded slides look like, from the database (FD-99), read at most once a minute. None without database
- * settings, and none (said once) where the looks column isn't there yet, so search carries on by words.
+ * A value read at most once a minute, and read again at once when `version()` has changed since (Alina's review of
+ * PR #4, comment #9: new looks must be searchable when the upload finishes, not up to a minute later).
+ */
+export function readOnceAMinute<T>(load: () => Promise<T>, version: () => number, now: () => number = Date.now, ttlMs = 60_000): () => Promise<T> {
+  let read: { at: number; version: number; value: T } | null = null;
+  return async () => {
+    const v = version();
+    if (read && read.version === v && now() - read.at < ttlMs) return read.value;
+    const value = await load();
+    read = { at: now(), version: v, value };
+    return value;
+  };
+}
+
+/**
+ * What uploaded slides look like, from the database (FD-99): read at most once a minute, and again as soon as this
+ * server saves new looks (an upload, `slideLooksVersion`). Looks written by another process (`npm run looks:import`,
+ * another server) are seen within the minute. None without database settings, and none (said once) where the looks
+ * column isn't there yet, so search carries on by words.
  */
 const NO_LOOKS = new Map<string, string[]>();
-let uploadedLooksRead: { at: number; looks: Map<string, string[]> } | null = null;
 let looksColumnWarned = false;
-async function uploadedLooks(): Promise<Map<string, string[]>> {
-  if (!hasMmoserConfig()) return NO_LOOKS;
-  if (uploadedLooksRead && Date.now() - uploadedLooksRead.at < 60_000) return uploadedLooksRead.looks;
-  let looks = NO_LOOKS;
+const readUploadedLooks = readOnceAMinute(async () => {
   try {
-    looks = await listSlideLooksPg();
+    return await listSlideLooksPg();
   } catch (e) {
     if (!looksColumnWarned) console.warn('Slide looks could not be read from the database (run npm run db:setup, then npm run looks:import); look searches fall back to words.', e instanceof Error ? e.message : e);
     looksColumnWarned = true;
+    return NO_LOOKS;
   }
-  uploadedLooksRead = { at: Date.now(), looks };
-  return looks;
+}, slideLooksVersion);
+async function uploadedLooks(): Promise<Map<string, string[]>> {
+  if (!hasMmoserConfig()) return NO_LOOKS;
+  return readUploadedLooks();
 }
 
 /**
