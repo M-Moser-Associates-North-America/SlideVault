@@ -2,7 +2,7 @@ import 'server-only';
 import { readFile } from 'node:fs/promises';
 import type { ExportRequest } from '../../contracts/dto';
 import { hasMmoserConfig } from '../config';
-import { combineDecks, MixedSlideSizesError } from '../combine-pptx';
+import { combineDecks, MixedSlideSizesError, UnverifiedSlideSizeError } from '../combine-pptx';
 import { bundleDeckFiles, type DeckFile } from '../export-bundle';
 import { exportSelectedSlides, ExportValidationError } from '../export-pptx';
 import { ServiceError } from '../http';
@@ -142,7 +142,9 @@ export async function exportSlides(
       return { bytes, fileName: 'SlideVault-export.pptx', contentType: PPTX_TYPE, deckCount: files.length };
     } catch (e) {
       if (!(e instanceof MixedSlideSizesError)) throw e;
-      note = 'These decks use different slide sizes (4:3 and 16:9), so they come as separate files in a .zip.';
+      note = e instanceof UnverifiedSlideSizeError
+        ? 'The slide size of one of these decks could not be confirmed, so they come as separate files in a .zip.'
+        : 'These decks use different slide sizes (4:3 and 16:9), so they come as separate files in a .zip.';
     }
   }
   return { bytes: await bundleDeckFiles(files), fileName: 'SlideVault-export.zip', contentType: ZIP_TYPE, deckCount: files.length, note };

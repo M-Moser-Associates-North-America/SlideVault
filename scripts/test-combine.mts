@@ -143,6 +143,44 @@ try {
 } catch (e) {
   check(e instanceof MixedSlideSizesError, '4:3 and 16:9 decks are refused, not squashed together', (e as Error).message);
 }
+// --- 3b. slide size read from the XML, not its formatting (Alina's review of PR #4, comment #22) ------------
+// The same valid size written differently: attributes in the other order, or another namespace prefix. Equal sizes
+// must combine, different sizes must not, and a size that can't be read gives separate files (never a guess).
+{
+  const { readSlideSize } = await import('../features/slide-vault/server/slide-size');
+  const legacyTrim = await exportSelectedSlides(load('legacy-case-study-4x3.pptx'), [1]);
+  const rewriteSize = async (bytes: Uint8Array, edit: (presXml: string) => string) => {
+    const z = await JSZip.loadAsync(bytes);
+    z.file('ppt/presentation.xml', edit(await z.file('ppt/presentation.xml')!.async('string')));
+    return z.generateAsync({ type: 'uint8array' });
+  };
+  const reversed = (b: Uint8Array) => rewriteSize(b, (x) => x.replace(/<p:sldSz\b([^>]*?)\scx="(\d+)"([^>]*?)\scy="(\d+)"/, '<p:sldSz$1 cy="$4"$3 cx="$2"'));
+  const nwReversed = await reversed(nwTrim);
+  const legacyReversed = await reversed(legacyTrim);
+  check((await JSZip.loadAsync(nwReversed).then((z) => z.file('ppt/presentation.xml')!.async('string'))).includes('cy="6858000" cx="12191695"'), 'test deck: slide size written with cy before cx');
+  const order = [{ deck: 0, slide: 1 }, { deck: 0, slide: 2 }, { deck: 1, slide: 1 }, { deck: 1, slide: 2 }];
+  try {
+    const same = await combineDecks([{ bytes: nwReversed }, { bytes: hbTrim }], order);
+    check((await slideXmls(same)).length === 4, 'review #22: equal-size decks combine when one writes cy before cx');
+  } catch (e) {
+    check(false, 'review #22: equal-size decks combine when one writes cy before cx', (e as Error).message);
+  }
+  for (const [decks, label] of [
+    [[nwReversed, legacyReversed], 'review #22: 16:9 and 4:3 decks both written cy-first are refused (separate files), not combined'],
+    [[nwTrim, await rewriteSize(legacyTrim, (x) => x.replace(/<p:sldSz\b[^>]*\/>/, ''))], 'review #22: a deck whose size cannot be read is never combined (separate files)'],
+  ] as const) {
+    try {
+      await combineDecks(decks.map((bytes) => ({ bytes })), [{ deck: 0, slide: 1 }, { deck: 0, slide: 2 }, { deck: 1, slide: 1 }]);
+      check(false, label);
+    } catch (e) {
+      check(e instanceof MixedSlideSizesError, label, (e as Error).message);
+    }
+  }
+  const prefixed = await rewriteSize(legacyTrim, (x) => x.replace(/<p:sldSz\b([^>]*)\/>/, '<pp:sldSz xmlns:pp="http://schemas.openxmlformats.org/presentationml/2006/main"$1/>'));
+  check((await readSlideSize(legacyReversed)) === '4:3' && (await readSlideSize(nwReversed)) === '16:9', 'review #22: upload reads 4:3 and 16:9 whatever the attribute order', `${await readSlideSize(legacyReversed)}, ${await readSlideSize(nwReversed)}`);
+  check((await readSlideSize(prefixed)) === '4:3', 'review #22: upload reads the size under another namespace prefix', await readSlideSize(prefixed));
+}
+
 for (const [order, label] of [
   [[{ deck: 0, slide: 1 }], 'an order that leaves slides out'],
   [[{ deck: 0, slide: 1 }, { deck: 0, slide: 1 }, { deck: 1, slide: 1 }, { deck: 1, slide: 2 }], 'the same slide twice'],

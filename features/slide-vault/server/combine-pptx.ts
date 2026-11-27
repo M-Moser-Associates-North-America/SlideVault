@@ -1,6 +1,7 @@
 import 'server-only';
 import JSZip from 'jszip';
 import { DOMParser, XMLSerializer, type Document, type Element } from '@xmldom/xmldom';
+import { slideDimensions } from './slide-size';
 
 /**
  * Combine slides from several decks into ONE editable .pptx (docs/DECISIONS.md FD-21).
@@ -37,6 +38,14 @@ const MASTER_CT = 'application/vnd.openxmlformats-officedocument.presentationml.
 export class MixedSlideSizesError extends Error {
   constructor() {
     super('These decks use different slide sizes (for example 4:3 and 16:9), so they can’t be combined into one file.');
+  }
+}
+
+/** A deck's slide size couldn't be read, so it isn't combined with others (the caller gives separate files). */
+export class UnverifiedSlideSizeError extends MixedSlideSizesError {
+  constructor() {
+    super();
+    this.message = 'The slide size of one of these decks could not be confirmed, so they can’t be combined into one file.';
   }
 }
 
@@ -95,9 +104,10 @@ async function slideParts(zip: JSZip): Promise<{ part: string; sldId: Element }[
   return els(pres, NS.p, 'sldId').map((sldId) => ({ part: byId.get(sldId.getAttributeNS(NS.r, 'id') ?? '')!, sldId }));
 }
 
-async function slideSize(zip: JSZip): Promise<string> {
-  const m = (await zip.file(PRES)!.async('string')).match(/<p:sldSz\b[^>]*\bcx="(\d+)"[^>]*\bcy="(\d+)"/);
-  return m ? `${m[1]}x${m[2]}` : 'unknown';
+/** The deck's slide size as "cx x cy", read by the parser upload uses (slide-size.ts); null when it can't be read. */
+async function slideSize(zip: JSZip): Promise<string | null> {
+  const size = slideDimensions(await zip.file(PRES)!.async('string'));
+  return size ? `${size.cx}x${size.cy}` : null;
 }
 
 /** Content types: Override by part name, else Default by extension. */
@@ -137,6 +147,8 @@ export async function combineDecks(decks: CombineDeck[], order: CombineOrder): P
   if (decks.length === 0) throw new Error('Nothing to combine.');
   const zips = await Promise.all(decks.map((d) => JSZip.loadAsync(d.bytes)));
   const sizes = await Promise.all(zips.map(slideSize));
+  // A size that can't be read is never assumed to match: the decks come as separate files (Alina's review #22).
+  if (sizes.some((s) => s === null)) throw new UnverifiedSlideSizeError();
   if (new Set(sizes).size > 1) throw new MixedSlideSizesError();
 
   const base = zips[0];
