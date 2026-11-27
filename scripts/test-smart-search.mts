@@ -669,6 +669,18 @@ for (const [env, label] of [
   }
 }
 
+// ---- Storyboard edits read the story's slides from the library (Alina's review of PR #4, comment #18) -------
+// Uploaded slides need the database (test:search-context); here, a story of sample-deck slides still keeps them all.
+{
+  const { refineStoryboard } = await import('../features/slide-vault/server/services/library-smart-search');
+  const { loadLibraryIndex } = await import('../features/slide-vault/server/library-repository');
+  const ids = ((await loadLibraryIndex())?.sources ?? []).flatMap((s) => s.slides.map((x) => x.id)).slice(0, 4);
+  const beat = (role: string, slideIds: string[]) => ({ role, title: 'Beat', bridge: '', narration: '', why: 'Fits.', matches: [], slideIds });
+  const edited = await refineStoryboard({ situation: 'workplace proposal', message: 'drop the slide about nothing in particular', beats: [beat('opening', ids.slice(0, 2)), beat('why-us', ids.slice(2))] as never, pinned: [ids[0]] }, { reader: null, read: false });
+  const kept = (edited.beats ?? []).flatMap((b) => [b.lead, ...b.more].map((i) => i.slide.id));
+  check(ids.length === 4 && ids.every((id) => kept.includes(id)), 'review #18: an edit to a story of sample-deck slides keeps every slide (npm run ingest)', { ids, kept });
+}
+
 // ---- The looks cache reads again as soon as looks change (Alina's review of PR #4, comment #9) -------------
 {
   const { readOnceAMinute } = await import('../features/slide-vault/server/services/library-smart-search');

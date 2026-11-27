@@ -172,6 +172,27 @@ check(fin.includes('Workplace for an investment firm') && fin.includes('Team'), 
   }
   await sql('delete from decks where id = $1', [L]);
 }
+
+// Alina's review of PR #4, comment #18: a story made only of uploaded slides keeps them when it is edited. Before, an
+// edit read the story's slides from the sample decks only, so every uploaded slide (Useful ones too) disappeared.
+{
+  const { refineStoryboard } = await import('../features/slide-vault/server/services/library-smart-search');
+  const U = await deck('Epsilon Labs', 2026, null, [
+    { title: 'Lab workplace overview', text: 'Research labs and offices' },
+    { title: 'Our lab projects', text: 'Three labs delivered' },
+    { title: 'Lab team', text: 'Who runs the work' },
+  ]);
+  const ids = (await sql<{ id: string }>(`select id::text as id from slides where deck_id = $1 order by slide_number`, [U])).map((r) => r.id);
+  const beat = (role: string, slideIds: string[]) => ({ role, title: 'Beat', bridge: '', narration: '', why: 'Fits the brief.', matches: [], slideIds });
+  const story = { situation: 'lab workplace proposal', beats: [beat('opening', ids.slice(0, 2)), beat('why-us', ids.slice(2))] as never, pinned: [ids[0]] };
+  const edited = await refineStoryboard({ ...story, message: 'drop the slide about nothing in particular' }, { reader: null, read: false });
+  const kept = (edited.beats ?? []).flatMap((b) => [b.lead, ...b.more].map((i) => i.slide.id));
+  check(ids.every((id) => kept.includes(id)), 'review #18: an edit to a story of uploaded slides keeps every uploaded slide', { ids, kept, reply: edited.reply });
+  const rebuilt = await refineStoryboard({ ...story, message: 'The client is a lab in Boston.' }, { reader: null, read: false });
+  const inStory = (rebuilt.story?.beats ?? []).flatMap((b) => [b.lead, ...b.more].map((i) => i.slide.id));
+  check(!!rebuilt.story && inStory.includes(ids[0]), 'review #18: a rebuild with more context keeps the uploaded slide marked Useful', { reply: rebuilt.reply, inStory });
+  await sql('delete from decks where id = $1', [U]);
+}
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll search-in-context checks passed');
 await sql('drop table if exists search_feedback, free_tags, slide_pack_members, slide_packs, story_feedback, activity_events, user_settings, drafts, saved_slides, slide_downloads, slides, decks cascade');
 process.exit(failures ? 1 : 0);

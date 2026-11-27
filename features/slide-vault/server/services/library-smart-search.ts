@@ -681,10 +681,12 @@ export async function refineStoryboard(req: StoryRefineRequest, opts: { reader: 
   const familyOf = familiesOf(index);
   const known = (id: string) => readings.get(id);
   const neverShow = (id: string) => { const k = readings.get(id); return k?.reuse === 'internal - never show' || !!k?.flags?.some((f) => /names another client|leftover/i.test(f)); };
-  // Only the ids come from the browser: every slide is read again from the library.
+  // Only the ids come from the browser: every slide is read again from the library, sample decks and uploaded decks
+  // alike, the same two places the story was built from (Alina's review of PR #4, comment #18: reading only the sample
+  // decks here dropped uploaded slides, Useful ones included, before the edit was applied).
   const ids = [...new Set(req.beats.flatMap((b) => b.slideIds))];
-  const rows = new Map(fixtureRowsWhere(index, (id) => ids.includes(id), ids.length).map((r) => [r.summary.id, r]));
-  const asSlide = (id: string, why: string): StoryboardSlide | null => { const r = rows.get(id); return r ? { slide: r.summary, why: why.slice(0, 600), matched: [], reasons: { brief: [], part: [], from: [] } } : null; };
+  const slides = await summariesFor(index, ids);
+  const asSlide = (id: string, why: string): StoryboardSlide | null => { const s = slides.get(id); return s ? { slide: s, why: why.slice(0, 600), matched: [], reasons: { brief: [], part: [], from: [] } } : null; };
   const beats: StoryBeat[] = req.beats
     .map((b): StoryBeat | null => {
       const items = b.slideIds.map((id) => asSlide(id, b.why)).filter((x): x is StoryboardSlide => !!x);
