@@ -12,7 +12,7 @@ import { hasMmoserConfig } from '@/features/slide-vault/server/config';
 import { getSlideSummariesPg, isInternalOnly } from '@/features/slide-vault/server/pg-repository';
 import { tagsInQuery, withTags } from '@/features/slide-vault/server/tags';
 import { taggedFirst } from '@/features/slide-vault/server/services/tagged-first';
-import { applyFilters, parseFilters } from '@/features/slide-vault/server/services/search-filters';
+import { narrowPool, parseFilters } from '@/features/slide-vault/server/services/search-filters';
 import { ignoredWords, parseIgnore, withoutIgnored } from '@/features/slide-vault/server/services/search-ignore';
 import { askedOrder, configuredReader, limitFor, looksWrongFor, readerForSearch, searchLibrary } from '@/features/slide-vault/server/services/library-smart-search';
 
@@ -43,8 +43,9 @@ export async function GET(request: Request) {
   const searchText = readQuery || query;
   const noSections = url.searchParams.get('sections') === 'off';
   const filters = parseFilters(url.searchParams.get('filters'));
-  // With filters ticked the words find a larger pool first, then the filters narrow it and the first `limit` slides are sent.
-  const poolLimit = filters ? Math.min(limit * 4, 400) : limit;
+  // The words always find the same larger pool (up to 400), filters ticked or not, so the filter counts on the first
+  // response are the ones a tick will get (Alina's review #8). The first `limit` slides of what passes are sent.
+  const poolLimit = Math.max(limit, Math.min(limit * 4, 400));
 
   // A provider that is named but misconfigured is a setup error, not a reason to quietly use another.
   let reader: PlanReader | null;
@@ -90,17 +91,13 @@ export async function GET(request: Request) {
     }
     // The order the request asked for holds over meaning and tag results too ("most recent", "most liked", FD-87).
     result.items = await askedOrder(readQuery, result.items);
-    // The ticked filters narrow the pool (any value within a filter, all filters together); the lists' counts come from the pool (FD-107).
-    let facets;
-    if (filters) {
-      const applied = applyFilters(result.items, filters);
-      facets = applied.facets;
-      result.items = applied.kept.slice(0, limit);
-    }
+    // Tags go on the whole pool first, then the ticked filters narrow it (any value within a filter, all filters together);
+    // the lists' counts and the pre-filter total come from that same pool, every time (FD-107; Alina's review #6, #8).
+    const narrowed = await narrowPool(result.items, filters, limit, withTags);
     // Each slide in a pack carries the whole pack (FD-38, FD-52).
-    const packed = await withTags(await withPacks(result.items.map((i) => i.slide)));
-    result.items = result.items.map((i, n) => ({ ...i, slide: packed[n] }));
-    return ok({ ...result, ...(facets ? { facets } : {}), aiAvailable: reader !== null });
+    const packed = await withPacks(narrowed.items.map((i) => i.slide));
+    result.items = narrowed.items.map((i, n) => ({ ...i, slide: packed[n] }));
+    return ok({ ...result, facets: narrowed.facets, poolTotal: narrowed.poolTotal, aiAvailable: reader !== null });
   } catch (e) {
     console.error('Smart search failed', e);
     return fail(503, 'LIBRARY_NOT_READY', 'Search is unavailable right now. Please try again.', true);

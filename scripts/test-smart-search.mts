@@ -632,5 +632,42 @@ for (const [env, label] of [
   }
 }
 
+// ---- One pool for results and filter counts (Alina's review of PR #4, comments #6 and #8) ----------------
+{
+  const { narrowPool, applyFilters, parseFilters } = await import('../features/slide-vault/server/services/search-filters');
+  const index = { generatedAt: '', sources: [{ id: 'src', title: 'Deck', fileName: 'Proposals/M Moser_Acme_2025.pptx', versionId: 'v', sha256: 'h', slides: [
+    { id: 'a1', number: 1, title: 'Our team', text: 'Team and people.', hidden: false },
+    { id: 'a2', number: 2, title: 'Team on site', text: 'Team at work.', hidden: false },
+  ] }] };
+  const pool = fixtureRowsWhere(index, () => true, 2).map((r) => ({ slide: r.summary, why: '' }));
+  // People's tags live in the database; this stand-in tags slide a2 "Priya", as withTags would.
+  const attachTags = async (slides: SlideSummary[]) => slides.map((s) => (s.id === 'a2' ? { ...s, tags: [{ id: 't1', tag: 'Priya', on: 'slide' as const, addedBy: 'Pat', addedAt: '2026-11-26T00:00:00Z' }] } : s));
+  const priya = parseFilters(JSON.stringify({ tag: ['Priya'] }))!;
+  // The old order (route.ts at d179c35): filters on the untagged pool, tags added afterwards.
+  check(applyFilters(pool, priya).kept.length === 0, 'review #6: the old order (filter first, tags after) finds nothing for a Tag filter');
+  const tagged = await narrowPool(pool, priya, 24, attachTags);
+  check(JSON.stringify(tagged.items.map((i) => i.slide.id)) === '["a2"]', 'review #6: tags go on the pool before the filters, so the Tag filter finds the tagged slide', tagged.items.map((i) => i.slide.id));
+  const open = await narrowPool(pool, null, 1, attachTags);
+  check(open.items.length === 1 && open.poolTotal === 2 && open.facets.client.Acme === 2, 'review #8: with no filter ticked, counts cover the whole pool (2), not only the slide shown (1)', { n: open.items.length, poolTotal: open.poolTotal, client: open.facets.client });
+
+  // The real route on the synthetic library (npm run ingest), no database.
+  process.env.SV_AI_PROVIDER ??= 'none';
+  const route = await import('../app/api/slide-vault/v1/smart-search/route');
+  type R = { data: { items: { slide: SlideSummary }[]; facets?: { client: Record<string, number> }; poolTotal?: number } };
+  const get = async (qs: string) => { resetRateLimits(); return (await (await route.GET(new Request(`http://localhost/x?${qs}`))).json()) as R; };
+  const first = await get('q=team&limit=1');
+  const shown = (c: string) => first.data.items.filter((i) => i.slide.provenance.clientName === c).length;
+  const hiddenClient = Object.entries(first.data.facets?.client ?? {}).find(([c, n]) => c !== 'Unknown client' && n > shown(c));
+  check(!!first.data.facets && typeof first.data.poolTotal === 'number', 'review #8: GET /smart-search sends counts and the pre-filter total on the first response, no filter ticked', { facets: !!first.data.facets, poolTotal: first.data.poolTotal });
+  check(!!hiddenClient, 'review #8: a client found only past the first screen is counted, not shown as 0', first.data.facets?.client);
+  if (hiddenClient) {
+    const [client, count] = hiddenClient;
+    const ticked = await get(`q=team&limit=24&filters=${encodeURIComponent(JSON.stringify({ client: [client] }))}`);
+    const wide = await get('q=team&limit=24');
+    check(ticked.data.items.length === wide.data.facets?.client[client], `review #8: ticking ${client} returns as many slides as its count said`, { got: ticked.data.items.length, count: wide.data.facets?.client[client] });
+    check(first.data.poolTotal! >= count && first.data.poolTotal! > first.data.items.length, 'review #8: the pre-filter total is the pool, larger than what is shown', { poolTotal: first.data.poolTotal, shown: first.data.items.length });
+  }
+}
+
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll smart search checks passed');
 process.exit(failures ? 1 : 0);

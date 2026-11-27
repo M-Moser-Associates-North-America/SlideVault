@@ -106,6 +106,14 @@ check(y.length === 4 && !y.includes('Team') && !y.includes('Our approach'), '"20
 await sql(`insert into free_tags (target_kind, target_id, tag, added_by) values ('deck', $1, 'Priya', 'Pat')`, [B]);
 const priya = await search('Priya');
 check(priya.length === 4 && priya.includes('Meet the project team'), 'a free tag ("Priya") on a deck makes its slides findable by it', priya);
+// Alina's review of PR #4, comment #6: words narrowed by a Tag filter. "director" finds Beta Health's interview slide; its
+// deck carries the tag Priya, so ticking the Priya tag keeps it (before, the filter ran before tags were loaded: zero).
+{
+  resetRateLimits();
+  const res = (await (await smartRoute.GET(new Request(`http://localhost/x?q=director&filters=${encodeURIComponent(JSON.stringify({ tag: ['Priya'] }))}`))).json()) as { data: { items: { slide: { title: string } }[]; poolTotal?: number } };
+  const titles = res.data.items.map((i) => i.slide.title);
+  check(titles.includes('Interview with a director'), 'review #6: a text search narrowed by a tag finds the slides that carry that tag', titles);
+}
 
 // ---- The route: "why it fits" and "not relevant"
 resetRateLimits();

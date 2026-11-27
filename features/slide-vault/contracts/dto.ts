@@ -298,8 +298,10 @@ export type SmartSearchResult = {
   sections?: string[];
   /** The typed words that asked for those sections ("case studies"), so the screen can switch that reading off (FD-107) */
   sectionWords?: string[];
-  /** Counts for the filter lists, from what the search found with every other filter applied (sent when filters were) */
+  /** Counts for the filter lists over the search's pool, with every other filter applied; sent by GET /smart-search on every response, filters ticked or not */
   facets?: SearchFacets;
+  /** How many slides the words found before any filter (the pool, at most 400), so the screen can explain an empty filtered result */
+  poolTotal?: number;
   items: SmartSearchItem[];
 };
 

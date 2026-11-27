@@ -42,3 +42,24 @@ export function applyFilters<T extends { slide: SlideSummary }>(items: T[], f: F
   const facets = facetCounts(f.section.length ? slides.filter((s) => f.section.includes(s.section?.kind ?? '')) : slides, f, thisYear);
   return { kept: items.filter((i) => matchesFilters(i.slide, f)), facets };
 }
+
+/**
+ * One pool for the results and the filter counts (Alina's review of PR #4, comments #6 and #8).
+ * 1. People's tags are put on every slide of the pool first, so a Tag filter can match them (before, the filters ran on
+ *    slides that had no tags yet, and a tag filter found nothing).
+ * 2. The counts always come from the whole pool, on the first response too, with no filter ticked (before, the screen
+ *    counted only the slides it showed, so a client could show 0 and then return slides once ticked).
+ * 3. `poolTotal` is how many slides the words found before any filter, so the screen can explain an empty filtered result.
+ * `attachTags` is `withTags` in the route; a test passes its own.
+ */
+export async function narrowPool<T extends { slide: SlideSummary }>(
+  pool: T[],
+  filters: Filters | null,
+  limit: number,
+  attachTags: (slides: SlideSummary[]) => Promise<SlideSummary[]>,
+): Promise<{ items: T[]; facets: SearchFacets; poolTotal: number }> {
+  const tagged = await attachTags(pool.map((i) => i.slide));
+  const withTagsOn = pool.map((i, n) => ({ ...i, slide: tagged[n] ?? i.slide }));
+  const { kept, facets } = applyFilters(withTagsOn, filters ?? NO_FILTERS);
+  return { items: kept.slice(0, limit), facets, poolTotal: pool.length };
+}
