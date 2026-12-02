@@ -1,7 +1,7 @@
 import 'server-only';
 import type { ActivityEntry, ActivityKind, Draft } from '../contracts/dto';
 import { hasMmoserConfig } from './config';
-import { sql } from './db';
+import { sql, transaction } from './db';
 
 /**
  * Per-person data and real usage counts in M Moser's database (docs/DECISIONS.md FD-18; tables in
@@ -132,14 +132,21 @@ export async function activityOptedIn(user: string): Promise<boolean> {
   return rows[0]?.activity_opt_in ?? false;
 }
 
-/** Turning tracking off deletes everything recorded for this person, straight away. */
+/**
+ * Turning tracking off deletes everything recorded for this person, straight away, in the same transaction as the
+ * setting itself, so either both happen or neither does (Alina's review #19). The upsert locks this person's settings
+ * row until commit, and recordActivity takes a share lock on the same row, so the two never overlap: an event being
+ * recorded either commits before the opt-out and is deleted by it, or waits and then sees tracking is off.
+ */
 export async function setActivityOptIn(user: string, on: boolean): Promise<void> {
-  await sql(
-    `insert into user_settings (user_key, activity_opt_in, updated_at) values ($1, $2, now())
-     on conflict (user_key) do update set activity_opt_in = excluded.activity_opt_in, updated_at = now()`,
-    [user, on],
-  );
-  if (!on) await sql(`delete from activity_events where user_key = $1`, [user]);
+  await transaction(async (q) => {
+    await q(
+      `insert into user_settings (user_key, activity_opt_in, updated_at) values ($1, $2, now())
+       on conflict (user_key) do update set activity_opt_in = excluded.activity_opt_in, updated_at = now()`,
+      [user, on],
+    );
+    if (!on) await q(`delete from activity_events where user_key = $1`, [user]);
+  });
 }
 
 /* ---- Role (FD-71) ------------------------------------------------------------------------------ */
@@ -194,22 +201,26 @@ export async function purgeExpiredActivity(): Promise<number> {
   return rows[0]?.n ?? 0;
 }
 
-/** Records one event only if this person has opted in. Returns whether it was recorded. */
+/**
+ * Records one event only if this person has opted in. Returns whether it was recorded.
+ * The consent check and the insert are one transaction that holds a share lock on the person's settings row
+ * (review #19): an opt-out running at the same time waits for this to commit and then deletes the event, or this
+ * waits for the opt-out and then sees tracking is off. Either way, nothing recorded survives an opt-out.
+ */
 export async function recordActivity(user: string, kind: ActivityKind, slideId: string | null, label: string): Promise<boolean> {
-  const rows = await sql<{ id: string }>(
-    `insert into activity_events (user_key, kind, slide_id, label)
-     select $1, $2, $3, $4 where exists (select 1 from user_settings where user_key = $1 and activity_opt_in)
-     returning id`,
-    [user, kind, slideId, label],
-  );
-  if (!rows.length) return false;
-  await purgeExpiredActivity();
-  // Keep a person's history bounded: only their most recent events are ever needed for ranking.
-  await sql(
-    `delete from activity_events where user_key = $1 and id not in (select id from activity_events where user_key = $1 order by at desc, id desc limit $2)`,
-    [user, ACTIVITY_KEPT_PER_USER],
-  );
-  return true;
+  const recorded = await transaction(async (q) => {
+    const consent = await q<{ activity_opt_in: boolean }>(`select activity_opt_in from user_settings where user_key = $1 for share`, [user]);
+    if (!consent[0]?.activity_opt_in) return false;
+    await q(`insert into activity_events (user_key, kind, slide_id, label) values ($1, $2, $3, $4)`, [user, kind, slideId, label]);
+    // Keep a person's history bounded: only their most recent events are ever needed for ranking.
+    await q(
+      `delete from activity_events where user_key = $1 and id not in (select id from activity_events where user_key = $1 order by at desc, id desc limit $2)`,
+      [user, ACTIVITY_KEPT_PER_USER],
+    );
+    return true;
+  });
+  if (recorded) await purgeExpiredActivity();
+  return recorded;
 }
 
 /** This person's activity from the last 90 days, newest first. Empty when they haven't opted in. */

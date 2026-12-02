@@ -141,6 +141,57 @@ const left = await sql<{ n: number }>(`select count(*)::int as n from activity_e
 got = await json(await activityRoute.GET(as('Ana', 'GET')));
 check(left[0].n === 0 && got.body.data?.optedIn === false, 'activity: opting out deletes everything recorded for me');
 
+// ---- Opting out and recording at the same moment (Alina's review #19)
+// An opt-out that has changed the setting and deleted the events but not yet committed, while an event is being
+// recorded. Before, the recorder still saw the old "opted in" and its event outlived the opt-out, coming back on
+// re-opt-in. Now the recorder waits on the person's settings row and then sees tracking is off.
+{
+  const { db } = await import('../features/slide-vault/server/db');
+  const pg = (await import('pg')).default;
+  await activityRoute.PATCH(as('Race', 'PATCH', { optedIn: true }));
+  await data.recordActivity('Race', 'viewed', 'before', 'Before');
+  const other = await db().connect();
+  try {
+    await other.query(`SET ROLE slidevault_developer; SET search_path TO ${pg.escapeIdentifier(env.SV_DB_SCHEMA!)}, public`);
+    await other.query('begin');
+    await other.query(`update user_settings set activity_opt_in = false, updated_at = now() where user_key = 'Race'`);
+    await other.query(`delete from activity_events where user_key = 'Race'`);
+    let settled = false;
+    const recording = data.recordActivity('Race', 'downloaded', 'during', 'During').finally(() => { settled = true; });
+    await new Promise((r) => setTimeout(r, 400));
+    check(!settled, 'activity: recording waits while an opt-out is in progress for the same person');
+    await other.query('commit');
+    const recorded = await recording;
+    const leftover = await sql<{ n: number }>(`select count(*)::int as n from activity_events where user_key = 'Race'`);
+    check(recorded === false && leftover[0].n === 0, 'activity: an event recorded during an opt-out does not survive it', { recorded, left: leftover[0].n });
+  } finally {
+    await other.query('rollback').catch(() => {});
+    other.release();
+  }
+  await activityRoute.PATCH(as('Race', 'PATCH', { optedIn: true }));
+  const back = await json(await activityRoute.GET(as('Race', 'GET')));
+  check((back.body.data?.entries as unknown[]).length === 0, 'activity: opting back in starts empty; nothing from before the opt-out reappears');
+  // And the other order: an event in progress, then the opt-out, which waits for it and deletes it.
+  const rec = await db().connect();
+  try {
+    await rec.query(`SET ROLE slidevault_developer; SET search_path TO ${pg.escapeIdentifier(env.SV_DB_SCHEMA!)}, public`);
+    await rec.query('begin');
+    await rec.query(`select activity_opt_in from user_settings where user_key = 'Race' for share`);
+    await rec.query(`insert into activity_events (user_key, kind, slide_id, label) values ('Race', 'viewed', 'x', 'In flight')`);
+    let done = false;
+    const optOut = data.setActivityOptIn('Race', false).finally(() => { done = true; });
+    await new Promise((r) => setTimeout(r, 400));
+    check(!done, 'activity: an opt-out waits for an event that is being recorded');
+    await rec.query('commit');
+    await optOut;
+    const n = await sql<{ n: number }>(`select count(*)::int as n from activity_events where user_key = 'Race'`);
+    check(n[0].n === 0, 'activity: ...and then deletes it, together with the setting');
+  } finally {
+    await rec.query('rollback').catch(() => {});
+    rec.release();
+  }
+}
+
 // ---- Role (FD-71)
 const settingsRoute = await import('../app/api/slide-vault/v1/me/settings/route');
 const settings = async (who: string, method: string, body?: unknown) => json(await (settingsRoute as unknown as Record<string, (r: Request) => Promise<Response>>)[method](as(who, method, body)));
