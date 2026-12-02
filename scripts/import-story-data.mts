@@ -20,9 +20,15 @@
  * SHA-256 and the slide number, and Supabase keeps the same SHA-256 for every uploaded deck.
  * PDF decks aren't in Supabase, so their readings are skipped.
  *
+ * CSV rows have no fingerprint unless the sheet has a file_sha256 column, so a deck of the same name and slide count
+ * is not taken to be the same version on that alone (Alina's review #12): the words on each row must also fit the
+ * slide with that number, and fit it better than any other slide. If any row fits another slide better (slides were
+ * reordered), the deck is matched slide by slide on words instead, and rows without enough words are left out.
+ *
  * Reviewed metadata is "confirmed" (a person checked it). The AI's reading alone stays "suggested".
- * Safe to run again: it overwrites the story fields and replaces only packs it imported itself
- * that nobody has confirmed yet. Free tags people added are never touched.
+ * Safe to run again. An AI-only reading never clears what a person confirmed (review #12): on a confirmed slide it
+ * updates only the AI's own fields (shows, convinces, uncertain). Only a reviewed update replaces reviewed fields.
+ * It replaces only packs it imported itself that nobody has confirmed yet. Free tags people added are never touched.
  */
 import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
@@ -142,9 +148,9 @@ if (!hasColumns.rowCount) {
 
 // ---- matching -------------------------------------------------------------------------------
 type Deck = { id: string; title: string; client: string; year: number | null; category: string | null; source_filename: string; file_hash: string; archived_at: Date | null };
-type Slide = { id: string; deck_id: string; slide_number: number; title: string | null; text: string | null };
+type Slide = { id: string; deck_id: string; slide_number: number; title: string | null; text: string | null; story_status: string | null };
 const decks = (await client.query<Deck>('select id, title, client, year, category, source_filename, file_hash, archived_at from decks order by title')).rows;
-const slides = (await client.query<Slide>('select id, deck_id, slide_number, title, text from slides order by deck_id, slide_number')).rows;
+const slides = (await client.query<Slide>('select id, deck_id, slide_number, title, text, story_status from slides order by deck_id, slide_number')).rows;
 const slidesByDeck = new Map<string, Slide[]>();
 for (const s of slides) slidesByDeck.set(s.deck_id, [...(slidesByDeck.get(s.deck_id) ?? []), s]);
 const deckById = new Map(decks.map((d) => [d.id, d]));
@@ -156,39 +162,65 @@ const norm = (s: string) => s.toLowerCase().replace(/\.(pptx|pdf)$/i, '').replac
 const words = (s: string) => new Set(s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').split(' ').filter((w) => w.length >= 3));
 
 // The CSV belongs to whichever copy of a deck the team read, which may be another version than the
-// one in Supabase (slides added or removed). So each CSV row is matched to a slide two ways:
-//   1. same file name and the same number of slides: the same version, so slide number = slide number;
-//   2. otherwise by the words on the slide: the row's text excerpt against every slide in the decks
-//      for that client. A row counts only when one slide clearly fits; image-only slides can't match.
+// one in Supabase (slides added, removed or reordered). So each CSV deck is matched one of three ways:
+//   1. exact: the sheet gives the file's SHA-256 (a file_sha256 column) and Supabase has that version;
+//   2. same version, checked: same file name and number of slides, AND every row with enough words fits the slide
+//      with its number better than any other slide, with at least one such row (review #12). A name and a slide
+//      count alone don't show it's the same version: a revision with slides reordered has both;
+//   3. otherwise by the words on each slide: the row's text excerpt against every slide in the decks for that
+//      client. A row counts only when one slide clearly fits; image-only slides can't match.
 const csvForSlide = new Map<string, Record<string, string>>();
-type CsvDeckReport = { name: string; rows: number; byNumber: number; byWords: number; noText: number; into: Map<string, number> };
+type CsvDeckReport = { name: string; rows: number; byNumber: number; byWords: number; noText: number; into: Map<string, number>; how: 'fingerprint' | 'checked' | 'words'; reordered: boolean };
 const csvReport: CsvDeckReport[] = [];
 const csvGroups = new Map<string, Record<string, string>[]>();
 for (const r of csv) csvGroups.set(r.deck ?? '', [...(csvGroups.get(r.deck ?? '') ?? []), r]);
 const loose = (a: string, b: string) => { const x = norm(a), y = norm(b); return x.length >= 3 && y.length >= 3 && (x.includes(y) || y.includes(x)); };
+/** Share of the row's words found on the slide (an excerpt is part of the slide's text). */
+const fit = (excerpt: Set<string>, slide: Slide) => { const w = words(`${slide.title ?? ''} ${slide.text ?? ''}`); let hit = 0; for (const x of excerpt) if (w.has(x)) hit++; return excerpt.size ? hit / excerpt.size : 0; };
+const MIN_WORDS = 5, GOOD_FIT = 0.85, CLEAR_BY = 0.1;
+
+/** Is this CSV deck the same version as this Supabase deck, slide for slide? Every row with words must agree. */
+function sameVersionByNumber(rows: Record<string, string>[], deckSlides: Slide[]): { ok: boolean; reordered: boolean } {
+  const bySlide = new Map(deckSlides.map((s) => [s.slide_number, s]));
+  let agree = 0;
+  for (const r of rows) {
+    const e = words(r.text_excerpt ?? '');
+    if (e.size < MIN_WORDS) continue;
+    const own = bySlide.get(Number(r.slide));
+    const ownFit = own ? fit(e, own) : 0;
+    const bestOther = Math.max(0, ...deckSlides.filter((s) => s !== own).map((s) => fit(e, s)));
+    if (ownFit >= GOOD_FIT && ownFit >= bestOther + CLEAR_BY) agree++;
+    else return { ok: false, reordered: bestOther >= GOOD_FIT };
+  }
+  return { ok: agree > 0, reordered: false };
+}
 
 for (const [name, rows] of csvGroups) {
-  const rep: CsvDeckReport = { name, rows: rows.length, byNumber: 0, byWords: 0, noText: 0, into: new Map() };
+  const rep: CsvDeckReport = { name, rows: rows.length, byNumber: 0, byWords: 0, noText: 0, into: new Map(), how: 'words', reordered: false };
   csvReport.push(rep);
   const maxSlide = Math.max(...rows.map((r) => Number(r.slide) || 0));
-  const same = decks.find((d) => norm(d.source_filename) === norm(name) && (slidesByDeck.get(d.id) ?? []).length === maxSlide);
-  if (same) {
-    const bySlide = new Map((slidesByDeck.get(same.id) ?? []).map((s) => [s.slide_number, s]));
+  const sheetHash = (rows.find((r) => str(r.file_sha256))?.file_sha256 ?? '').trim().toLowerCase();
+  const exact = sheetHash ? decks.find((d) => d.file_hash.toLowerCase() === sheetHash) : undefined;
+  const candidate = exact ?? decks.find((d) => norm(d.source_filename) === norm(name) && (slidesByDeck.get(d.id) ?? []).length === maxSlide);
+  const check = candidate && !exact ? sameVersionByNumber(rows, slidesByDeck.get(candidate.id) ?? []) : { ok: !!exact, reordered: false };
+  rep.reordered = check.reordered;
+  if (candidate && check.ok) {
+    rep.how = exact ? 'fingerprint' : 'checked';
+    const bySlide = new Map((slidesByDeck.get(candidate.id) ?? []).map((s) => [s.slide_number, s]));
     for (const r of rows) {
       const s = bySlide.get(Number(r.slide));
-      if (s && !csvForSlide.has(s.id)) { csvForSlide.set(s.id, r); rep.byNumber++; rep.into.set(same.id, (rep.into.get(same.id) ?? 0) + 1); }
+      if (s && !csvForSlide.has(s.id)) { csvForSlide.set(s.id, r); rep.byNumber++; rep.into.set(candidate.id, (rep.into.get(candidate.id) ?? 0) + 1); }
     }
     continue;
   }
   const client = rows[0]?.client ?? '';
   const candidates = decks.filter((d) => norm(d.source_filename) === norm(name) || loose(client, d.client) || loose(client, d.title)).flatMap((d) => slidesByDeck.get(d.id) ?? []);
-  const slideWords = new Map(candidates.map((s) => [s.id, words(`${s.title ?? ''} ${s.text ?? ''}`)]));
   for (const r of rows) {
     const e = words(r.text_excerpt ?? '');
-    if (e.size < 5) { rep.noText++; continue; }
-    const scored = candidates.map((s) => { const w = slideWords.get(s.id)!; let hit = 0; for (const x of e) if (w.has(x)) hit++; return { s, score: hit / e.size }; }).sort((x, y) => y.score - x.score);
+    if (e.size < MIN_WORDS) { rep.noText++; continue; }
+    const scored = candidates.map((s) => ({ s, score: fit(e, s) })).sort((x, y) => y.score - x.score);
     const [best, second] = scored;
-    if (!best || best.score < 0.85 || (second && second.score > best.score - 0.1) || csvForSlide.has(best.s.id)) continue;
+    if (!best || best.score < GOOD_FIT || (second && second.score > best.score - CLEAR_BY) || csvForSlide.has(best.s.id)) continue;
     csvForSlide.set(best.s.id, r);
     rep.byWords++;
     rep.into.set(best.s.deck_id, (rep.into.get(best.s.deck_id) ?? 0) + 1);
@@ -201,6 +233,8 @@ type SlideUpdate = {
   shows: string | null; convinces: string | null; status: 'confirmed' | 'suggested'; uncertain: boolean;
 };
 const updates: SlideUpdate[] = [];
+const confirmedBefore = new Set(slides.filter((s) => s.story_status === 'confirmed').map((s) => s.id));
+let protectedSlides = 0;
 const report: { deck: Deck; reviewed: number; readOnly: number; slides: number }[] = [];
 const usedIds = new Set<string>();
 const exMatched = { tags: 0, readings: 0, packs: 0 };
@@ -220,6 +254,7 @@ for (const d of decks) {
     usedIds.add(key);
     const isReviewed = !!(m && str(m.role)) || !!(c && str(c.reviewed_role));
     if (isReviewed) reviewed++; else readOnly++;
+    if (!isReviewed && confirmedBefore.has(s.id)) protectedSlides++;
     updates.push({
       id: s.id,
       role: roleOf(m?.role) ?? roleOf(c?.reviewed_role) ?? roleOf(r?.role),
@@ -308,7 +343,9 @@ if (csvFile) {
   console.log('The CSV, deck by deck (which slides were found in Supabase):');
   for (const rep of csvReport) {
     const where = [...rep.into].map(([id, n]) => `${n} in ${deckById.get(id)?.title}`).join('; ');
-    const how = rep.byNumber ? 'same version, matched by slide number' : 'different version or name, matched by the words on each slide';
+    const how = rep.how === 'fingerprint' ? 'same file by its SHA-256, matched by slide number'
+      : rep.how === 'checked' ? 'same version (every row\'s words fit its slide), matched by slide number'
+      : `${rep.reordered ? 'same name and length but slides reordered, so ' : 'different version or name, '}matched by the words on each slide`;
     const lost = rep.rows - rep.byNumber - rep.byWords;
     console.log(`  ${rep.name} (${rep.rows} slides): ${rep.byNumber + rep.byWords} found${where ? ` (${where})` : ''}${rep.byNumber + rep.byWords ? `, ${how}` : ''}${lost ? `; ${lost} not found${rep.noText ? `, of which ${rep.noText} have too few words to match` : ''}` : ''}`);
   }
@@ -326,6 +363,7 @@ if (deckUpdates.length) {
   console.log('\nDeck facts to set:');
   for (const u of deckUpdates) console.log(`  ${u.title}: ${[u.client && `client ${u.client}`, u.year && `year ${u.year}`, u.category && `category ${u.category}`, u.kind && `kind "${u.kind}"`, u.sector && `sector ${u.sector}`, u.location && `location ${u.location}`].filter(Boolean).join(', ')}`);
 }
+if (protectedSlides) console.log(`\n${protectedSlides} slide(s) a person already confirmed get only the AI's own fields (shows, convinces); their reviewed fields stay as they are.`);
 console.log(`\n${updates.length} slide(s) get story data; ${packs.length} slide pack(s) suggested.`);
 
 if (!yes) {
@@ -338,10 +376,22 @@ if (!yes) {
 try {
   await client.query('begin');
   for (const u of updates) {
+    // A reviewed update replaces the reviewed fields. An AI-only one does too on a slide nobody has confirmed,
+    // but on a confirmed slide it touches only the AI's own fields (review #12), checked in the same statement.
     await client.query(
-      `update slides set story_role = $2, reuse_status = $3, slide_type = coalesce($4, slide_type), image_kind = $5,
-         themes = $6, proof_sectors = $7, projects = $8, flags = $9, shows = $10, convinces = $11,
-         story_status = $12, story_confirmed_by = $13, ai_uncertain = $14
+      `update slides set
+         story_role = case when $12 = 'suggested' and story_status = 'confirmed' then story_role else $2 end,
+         reuse_status = case when $12 = 'suggested' and story_status = 'confirmed' then reuse_status else $3 end,
+         slide_type = case when $12 = 'suggested' and story_status = 'confirmed' then slide_type else coalesce($4, slide_type) end,
+         image_kind = case when $12 = 'suggested' and story_status = 'confirmed' then image_kind else $5 end,
+         themes = case when $12 = 'suggested' and story_status = 'confirmed' then themes else $6 end,
+         proof_sectors = case when $12 = 'suggested' and story_status = 'confirmed' then proof_sectors else $7 end,
+         projects = case when $12 = 'suggested' and story_status = 'confirmed' then projects else $8 end,
+         flags = case when $12 = 'suggested' and story_status = 'confirmed' then flags else $9 end,
+         shows = coalesce($10, shows), convinces = coalesce($11, convinces),
+         story_confirmed_by = case when $12 = 'suggested' and story_status = 'confirmed' then story_confirmed_by else $13 end,
+         story_status = case when $12 = 'suggested' and story_status = 'confirmed' then story_status else $12 end,
+         ai_uncertain = $14
        where id = $1`,
       [u.id, u.role, u.reuse, u.type, u.image, u.themes, u.sectors, u.projects, u.flags, u.shows, u.convinces, u.status, u.status === 'confirmed' ? 'team review' : null, u.uncertain],
     );
