@@ -1,4 +1,7 @@
 /**
+ * Since review #3, an upload of the same file takes over a deck that has been "processing" with no word for
+ * SV_UPLOAD_LEASE_MIN (default 15) by itself, so this is only needed to free one sooner.
+ *
  * Frees a deck stuck at "queued" or "processing" (the upload was interrupted, e.g. the app was
  * stopped mid-upload) by marking it failed, so the next upload:library run finishes it under the
  * same deck. The original is already in the bucket and can't be overwritten, so nothing is

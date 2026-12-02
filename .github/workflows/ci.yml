@@ -81,6 +81,8 @@ jobs:
         run: npm run test:user-data
       - name: Meaning search with pgvector (FD-55)
         run: npm run test:meaning
+      - name: Uploads that stop part-way, fail or arrive twice (review #3, #13)
+        run: npm run test:upload-recovery
 
   browser-tests:
     # Accessibility acceptance (docs/DESIGN_SYSTEM.md) against a production build of the synthetic library.

@@ -9,7 +9,7 @@ import { readConfig, readMmoserConfig } from './config';
  *
  * Signs in with the developer's own Storage account (SV_STORAGE_*), then uses one private
  * bucket and only that developer's upload folder (SV_STORAGE_PREFIX):
- *   <prefix>/originals/<deck id>.pptx          the untouched original deck
+ *   <prefix>/originals/<sha-256>.pptx          the untouched original deck (older decks: <deck id>.pptx)
  *   <prefix>/previews/<deck id>/0001.png        one thumbnail per slide
  *
  * The bucket's rules allow uploading and reading, not overwriting or deleting, so every key is
@@ -129,6 +129,24 @@ async function putResumable(key: string, bytes: Uint8Array, contentType: string)
       const got = Number(head?.headers.get('upload-offset'));
       if (Number.isFinite(got) && got >= 0) offset = got;
     }
+  }
+}
+
+/**
+ * Where a deck's original goes, from the file's SHA-256 (Alina's review #13). The key is known before anything is
+ * stored and is the same on every attempt, so an upload that stops after storing the original and is run again finds
+ * the same file already there (put() treats that as done) instead of leaving another copy under a new random key.
+ * Decks uploaded before this keep their old <deck id> keys, which are recorded on each deck.
+ */
+export const originalKeyFor = (fileHash: string) => `${prefix()}/originals/${fileHash.toLowerCase()}.pptx`;
+
+/** Store an original at the key recorded for its deck. Already there (an earlier attempt stored it) counts as done. */
+export async function saveOriginal(key: string, bytes: Uint8Array): Promise<void> {
+  try {
+    if (bytes.length > RESUMABLE_FROM) await putResumable(key, bytes, PPTX_CONTENT_TYPE);
+    else await put(key, bytes, PPTX_CONTENT_TYPE);
+  } catch (e) {
+    throw new Error(`Could not store the original file: ${(e as Error).message}`);
   }
 }
 

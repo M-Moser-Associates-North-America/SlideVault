@@ -254,3 +254,9 @@ alter table decks add column if not exists uploaded_by text;
 -- BD support (Grant's three groups, 21 Oct). Kept on the server so Suggested for you can be role-based
 -- (Gaby, 28 Oct): counts of what people in a role use, never names. Null until someone picks one.
 alter table user_settings add column if not exists role text check (role in ('business-developer', 'director', 'bd-support'));
+
+-- Uploads that stop part-way can be finished by a retry (Alina's review of PR #4, #3): the upload working on a deck
+-- says it is alive every minute, and a deck still "processing" with no word for SV_UPLOAD_LEASE_MIN (default 15)
+-- can be taken over by the next upload of the same file.
+alter table decks add column if not exists job_heartbeat_at timestamptz;
+alter table decks add column if not exists job_attempts integer not null default 0;

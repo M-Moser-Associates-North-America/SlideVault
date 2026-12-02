@@ -41,6 +41,8 @@ type DeckRow = {
   file_created_at?: Date | string | null;
   uploaded_by?: string | null;
   project_location?: string | null;
+  job_heartbeat_at?: Date | string | null;
+  job_attempts?: number;
 };
 
 export type NewDeckInput = {
@@ -80,6 +82,10 @@ export type ExistingDeck = {
   year: number | null;
   category: string | null;
   bestOfTheBest: boolean;
+  /** Where its original is (or will be) stored: reused when an interrupted upload is finished (review #3) */
+  filePath: string;
+  /** When the upload working on it last said it was alive; null when no upload is working on it */
+  jobHeartbeatAt: Date | null;
 };
 
 export async function findDeckByHash(fileHash: string): Promise<ExistingDeck | null> {
@@ -94,6 +100,8 @@ export async function findDeckByHash(fileHash: string): Promise<ExistingDeck | n
     year: d.year,
     category: d.category,
     bestOfTheBest: d.best_of_the_best,
+    filePath: d.file_path,
+    jobHeartbeatAt: d.job_heartbeat_at ? new Date(d.job_heartbeat_at) : null,
   };
 }
 
@@ -127,6 +135,47 @@ export async function createDeck(input: NewDeckInput): Promise<string> {
       folderInfo(input.sourceFilename).location],
   );
   return row.id;
+}
+
+/**
+ * Claim a new file for upload before anything is stored (Alina's review #13): one row keyed by the file's SHA-256,
+ * already "processing" and held by this upload. Two uploads of the same file at once can't both get it: the second
+ * finds the row and is told the file is being uploaded. null: another upload holds this file.
+ */
+export async function reserveDeck(input: NewDeckInput): Promise<string | null> {
+  const rows = await sql<{ id: string }>(
+    `insert into decks (id, client, year, category, source_path, title, source_filename, file_path, file_hash, source, best_of_the_best, slide_size, status,
+       uploaded_by, created_by, file_created_at, project_location, job_heartbeat_at, job_attempts)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'upload', $10, $11, 'processing', $12, $13, $14, $15, now(), 1)
+     on conflict do nothing
+     returning id`,
+    [input.id, input.client, input.year, input.category, input.sourcePath, input.title, input.sourceFilename,
+      input.filePath, input.fileHash, input.bestOfTheBest, input.slideSize, input.uploadedBy ?? null, input.createdBy ?? null, input.fileCreatedAt ?? null,
+      folderInfo(input.sourceFilename).location],
+  );
+  return rows[0]?.id ?? null;
+}
+
+/**
+ * Take over a deck whose upload stopped (Alina's review #3), so a retry finishes the same deck instead of answering
+ * "duplicate" for ever: one that failed, or one still marked queued/processing whose upload hasn't said it is alive
+ * for `leaseMinutes` (the process was stopped mid-upload). One statement, so only one retry can win. true: this
+ * upload now holds it; false: another upload is working on it right now.
+ */
+export async function claimStoppedDeck(deckId: string, leaseMinutes: number): Promise<boolean> {
+  const rows = await sql<{ id: string }>(
+    `update decks set status = 'processing', error = null, job_heartbeat_at = now(), job_attempts = coalesce(job_attempts, 0) + 1
+     where id = $1 and (status = 'failed'
+       or (status in ('queued', 'processing') and (job_heartbeat_at is null or job_heartbeat_at < now() - make_interval(mins => $2))))
+     returning id`,
+    [deckId, leaseMinutes],
+  );
+  return rows.length > 0;
+}
+
+/** The upload working on a deck says it is still alive, so no retry takes the deck over meanwhile. */
+export async function touchDeckJob(deckId: string): Promise<void> {
+  await sql(`update decks set job_heartbeat_at = now() where id = $1 and status = 'processing'`, [deckId]);
 }
 
 export async function insertSlides(deckId: string, slides: NewSlideInput[]): Promise<void> {
@@ -166,7 +215,7 @@ let looksVersion = 0;
 export const slideLooksVersion = () => looksVersion;
 
 export async function markDeckReady(deckId: string, slideCount: number): Promise<void> {
-  await sql(`update decks set status = 'ready', slide_count = $2, error = null where id = $1`, [deckId, slideCount]);
+  await sql(`update decks set status = 'ready', slide_count = $2, error = null, job_heartbeat_at = null where id = $1`, [deckId, slideCount]);
 }
 
 /** Start processing a deck again after a failed attempt: clear its error and any slides it got. */
@@ -176,7 +225,7 @@ export async function restartDeck(deckId: string): Promise<void> {
 }
 
 export async function markDeckFailed(deckId: string, reason: string): Promise<void> {
-  await sql(`update decks set status = 'failed', error = $2 where id = $1`, [deckId, reason]);
+  await sql(`update decks set status = 'failed', error = $2, job_heartbeat_at = null where id = $1`, [deckId, reason]);
 }
 
 export async function getDeck(deckId: string): Promise<DeckRow | null> {
