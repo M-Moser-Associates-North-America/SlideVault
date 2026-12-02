@@ -1,4 +1,5 @@
 import 'server-only';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import type { ExportRequest } from '../../contracts/dto';
 import { hasMmoserConfig } from '../config';
@@ -44,7 +45,11 @@ type Resolved = {
   deckTitle: string;
   slideNumber: number;
   loadDeck: () => Promise<Uint8Array>;
+  /** SHA-256 of the exact file the selection was made from: the version it pins (review #17) */
+  expectedSha256: string;
 };
+
+const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
 /**
  * Validate an export request, then build the download. Slides can come from the fixture
@@ -53,6 +58,9 @@ type Resolved = {
  *  - Slides from one deck: one .pptx, in the selected order.
  *  - Slides from several decks: a .zip with one .pptx per deck (FD-09). Each file keeps the selected
  *    order of its own slides; files are numbered in the order their decks first appear.
+ *
+ * Each original is checked against the SHA-256 its selection pinned before any slide is copied, so a file
+ * replaced at the same path or storage key can never stand in for the version that was selected (409).
  *
  * Prototype limits, recorded in docs/DECISIONS.md:
  *  - FD-03: the file is built in the request and returned directly (no job queue yet)
@@ -89,6 +97,7 @@ export async function exportSlides(
         deckTitle: fixture.source.title,
         slideNumber: fixture.slide.number,
         loadDeck: async () => new Uint8Array(await readFile(file)),
+        expectedSha256: fixture.source.sha256,
       };
     }
     const up = uploadedById.get(item.slideId);
@@ -102,6 +111,8 @@ export async function exportSlides(
       deckTitle: up.deckTitle,
       slideNumber: up.slideNumber,
       loadDeck: () => uploaded.loadOriginal(up.originalStorageKey),
+      // An uploaded deck's version id is the SHA-256 of its original (services/upload.ts).
+      expectedSha256: up.deckVersionId,
     };
   });
 
@@ -122,6 +133,10 @@ export async function exportSlides(
       console.error('Could not load original deck for export', e);
       throw new ServiceError(503, 'EXPORT_FAILED', `Couldn't load "${first.deckTitle}" right now. Please try again.`);
     }
+    // The selection was checked against the index; now check the bytes too. If the file at that path was replaced
+    // after the deck was indexed, never export the replacement under the old selection (Alina's review #17).
+    if (!first.expectedSha256 || sha256(original) !== first.expectedSha256.toLowerCase())
+      throw new ServiceError(409, 'CONFLICT', `"${first.deckTitle}" has changed since its slides were added. Re-add them and try again.`);
     try {
       files.push({ deckTitle: first.deckTitle, slideNumbers, bytes: await exportSelectedSlides(original, slideNumbers) });
     } catch (e) {
