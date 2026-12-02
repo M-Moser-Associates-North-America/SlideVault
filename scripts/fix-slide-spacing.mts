@@ -17,6 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import pg from 'pg';
 import { extractSlides } from '../workers/slide-vault/processors/extract-text';
+import { dbClientConfig } from '../features/slide-vault/server/db-settings';
 
 const args = process.argv.slice(2);
 const yes = args.includes('--yes');
@@ -45,8 +46,7 @@ if (existsSync(envFile)) {
   }
 }
 for (const [k, v] of Object.entries(process.env)) if (k.startsWith('SV_DB_') && v) env[k] = v;
-const ssl = env.SV_DB_SSL === 'disable' ? false : env.SV_DB_CA_FILE ? { ca: readFileSync(env.SV_DB_CA_FILE, 'utf8'), rejectUnauthorized: true } : { rejectUnauthorized: false };
-const client = new pg.Client({ host: env.SV_DB_HOST, port: Number(env.SV_DB_PORT), database: env.SV_DB_NAME || 'postgres', user: env.SV_DB_USER, password: env.SV_DB_PASSWORD, ssl });
+const client = new pg.Client(dbClientConfig(env));
 await client.connect();
 await client.query(`set role slidevault_developer; set search_path to ${pg.escapeIdentifier(env.SV_DB_SCHEMA)}, public`);
 

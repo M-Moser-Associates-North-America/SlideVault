@@ -30,6 +30,41 @@ check(h.get('X-Content-Type-Options') === 'nosniff' && h.get('Referrer-Policy') 
 check(/microphone=\(self\)/.test(h.get('Permissions-Policy') ?? '') && /camera=\(\)/.test(h.get('Permissions-Policy') ?? ''), 'headers: microphone for this site only (talk to search), no camera');
 check(/frame-ancestors 'self'/.test(h.get('Content-Security-Policy') ?? '') && /object-src 'none'/.test(h.get('Content-Security-Policy') ?? ''), 'headers: only this site may embed it; no plugins');
 
+// ---- Database connection rules, shared by the app and every script (Alina's review of PR #4, #14)
+{
+  const { readDbSettings, dbClientConfig, DbSettingsError } = await import('../features/slide-vault/server/db-settings');
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const path = await import('node:path');
+  const dir = mkdtempSync(path.join(tmpdir(), 'sv-ca-'));
+  const ca = path.join(dir, 'ca.pem');
+  writeFileSync(ca, '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n');
+  const notPem = path.join(dir, 'notes.txt');
+  writeFileSync(notPem, 'hello');
+  const base = { SV_DB_HOST: 'db.example.supabase.co', SV_DB_PORT: '5432', SV_DB_USER: 'me', SV_DB_PASSWORD: 'x', SV_DB_SCHEMA: 'slidevault' };
+  const refused = (env: Record<string, string>, why: RegExp) => {
+    try {
+      readDbSettings(env);
+      return false;
+    } catch (e) {
+      return e instanceof DbSettingsError && why.test(e.message);
+    }
+  };
+  check(refused(base, /SV_DB_CA_FILE is required/), 'db: a remote database with no CA file is refused, never connected unchecked');
+  const remote = readDbSettings({ ...base, SV_DB_CA_FILE: ca });
+  check(remote.ssl !== false && remote.ssl.rejectUnauthorized === true && remote.ssl.ca.includes('BEGIN CERTIFICATE') && !remote.local, 'db: a remote database is checked against the CA file (rejectUnauthorized true)');
+  check(refused({ ...base, SV_DB_SSL: 'disable', SV_DB_CA_FILE: ca }, /only allowed for a database on this computer/), 'db: SV_DB_SSL=disable is refused for a remote host');
+  check(readDbSettings({ ...base, SV_DB_HOST: 'localhost', SV_DB_SSL: 'disable' }).ssl === false && readDbSettings({ ...base, SV_DB_HOST: '127.0.0.1', SV_DB_SSL: 'disable' }).local, 'db: SV_DB_SSL=disable works for localhost and 127.0.0.1');
+  check(refused({ ...base, SV_DB_HOST: 'localhost.evil.example', SV_DB_SSL: 'disable' }, /only allowed/), 'db: a host that only starts with "localhost" is not local');
+  check(refused({ ...base, SV_DB_CA_FILE: path.join(dir, 'missing.pem') }, /could not be read/) && refused({ ...base, SV_DB_CA_FILE: notPem }, /not a PEM certificate/), 'db: a CA file that is missing or not a certificate is refused');
+  check(refused({ ...base, SV_DB_SSL: 'off', SV_DB_CA_FILE: ca }, /can only be empty/), 'db: an unknown SV_DB_SSL value is refused rather than guessed');
+  check(refused({ ...base, SV_DB_PASSWORD: '' }, /Missing database settings: SV_DB_PASSWORD/) && refused({ ...base, SV_DB_PORT: 'abc', SV_DB_CA_FILE: ca }, /port number/), 'db: missing settings and a bad port are named before connecting');
+  check(['public', 'pg_catalog', 'information_schema', 'a;drop', ''].every((schema) => refused({ ...base, SV_DB_CA_FILE: ca, SV_DB_SCHEMA: schema }, /SV_DB_SCHEMA|Missing/)), 'db: the schema must be SlideVault\'s own, not public or a system schema');
+  const cfg = dbClientConfig({ ...base, SV_DB_CA_FILE: ca, SV_DB_NAME: 'postgres' }, { connectionTimeoutMillis: 5 });
+  check(cfg.host === base.SV_DB_HOST && cfg.port === 5432 && cfg.database === 'postgres' && cfg.connectionTimeoutMillis === 5 && (cfg.ssl as { rejectUnauthorized: boolean }).rejectUnauthorized, 'db: the app and scripts get the same checked settings');
+  rmSync(dir, { recursive: true, force: true });
+}
+
 if (failures) {
   console.error(`\n${failures} security check(s) failed`);
   process.exit(1);

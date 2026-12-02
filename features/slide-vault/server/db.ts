@@ -1,7 +1,7 @@
 import 'server-only';
-import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import { readMmoserConfig } from './config';
+import { dbClientConfig } from './db-settings';
 
 /**
  * Postgres connection to M Moser's Supabase project (docs/DECISIONS.md FD-12).
@@ -19,29 +19,12 @@ import { readMmoserConfig } from './config';
 type Shared = { pool?: pg.Pool; prepared?: WeakSet<pg.PoolClient> };
 const shared = ((globalThis as typeof globalThis & { __slidevaultDb?: Shared }).__slidevaultDb ??= {});
 
-/**
- * TLS is required. With SV_DB_CA_FILE pointing at the project's CA certificate, the server's
- * certificate is fully verified (what the access guide asks for). Without it the connection is
- * still encrypted, but the certificate isn't checked; get the CA file from the project owner.
- * SV_DB_SSL=disable is only for a local test database.
- */
-function sslOptions(): pg.ClientConfig['ssl'] {
-  if (process.env.SV_DB_SSL === 'disable') return false;
-  const caFile = process.env.SV_DB_CA_FILE;
-  if (caFile) return { ca: readFileSync(caFile, 'utf8'), rejectUnauthorized: true };
-  return { rejectUnauthorized: false };
-}
-
 export function db(): pg.Pool {
   if (shared.pool) return shared.pool;
-  const c = readMmoserConfig().db;
+  // The same connection rules as every script (db-settings.ts; Alina's review #14): all settings checked first,
+  // verified TLS for a remote database (SV_DB_CA_FILE), and SV_DB_SSL=disable only for one on this computer.
   const pool = new pg.Pool({
-    host: c.host,
-    port: c.port,
-    database: c.database,
-    user: c.user,
-    password: c.password,
-    ssl: sslOptions(),
+    ...dbClientConfig(process.env),
     // Each login is limited to five connections (docs/CONTRACTOR_ACCESS.md). Keep a couple free
     // for scripts like db:setup running at the same time.
     max: 3,

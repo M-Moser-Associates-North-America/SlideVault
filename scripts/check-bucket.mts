@@ -8,6 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { createClient } from '@supabase/supabase-js';
 import pg from 'pg';
+import { dbClientConfig } from '../features/slide-vault/server/db-settings';
 
 const env: Record<string, string> = {};
 for (const line of readFileSync('.env.local', 'utf8').split('\n')) {
@@ -33,7 +34,7 @@ else {
 }
 
 // 2. Database, read-only transaction
-const c = new pg.Client({ host: env.SV_DB_HOST, port: Number(env.SV_DB_PORT), database: env.SV_DB_NAME, user: env.SV_DB_USER, password: env.SV_DB_PASSWORD, ssl: { rejectUnauthorized: false } });
+const c = new pg.Client(dbClientConfig(env));
 await c.connect();
 await c.query('begin read only');
 try {

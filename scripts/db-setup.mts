@@ -11,6 +11,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import pg from 'pg';
+import { checkSchemaTarget, dbClientConfig, readDbSettings } from '../features/slide-vault/server/db-settings';
 
 const root = path.resolve(import.meta.dirname, '..');
 const envFile = path.join(root, '.env.local');
@@ -27,15 +28,21 @@ if (missing.length) {
   process.exit(1);
 }
 
-const client = new pg.Client({
-  host: e.SV_DB_HOST, port: Number(e.SV_DB_PORT), database: e.SV_DB_NAME || 'postgres',
-  user: e.SV_DB_USER, password: e.SV_DB_PASSWORD,
-  ssl: e.SV_DB_SSL === 'disable' ? false : e.SV_DB_CA_FILE ? { ca: readFileSync(e.SV_DB_CA_FILE, 'utf8'), rejectUnauthorized: true } : { rejectUnauthorized: false },
-});
+// Shared connection rules (review #14): verified TLS for a remote database, settings checked before connecting.
+let settings: ReturnType<typeof readDbSettings>;
+try {
+  settings = readDbSettings(e);
+} catch (err) {
+  console.error((err as Error).message);
+  process.exit(1);
+}
+const client = new pg.Client(dbClientConfig(e));
 const schemaSql = readFileSync(path.join(root, 'features/slide-vault/server/sql/schema.sql'), 'utf8');
 
 try {
   await client.connect();
+  // Check what this is connected to before changing any table (review #14).
+  console.log(`Target: ${await checkSchemaTarget((text, values) => client.query(text, values), settings)}`);
   await client.query(`SET ROLE slidevault_developer; SET search_path TO ${pg.escapeIdentifier(e.SV_DB_SCHEMA!)}, public`);
   await client.query('begin');
   await client.query(schemaSql);
