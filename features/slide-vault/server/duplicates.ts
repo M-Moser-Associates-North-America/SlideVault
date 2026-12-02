@@ -119,3 +119,34 @@ export function groupDuplicates(slides: SlideText[], options: DuplicateOptions =
   }
   return groups;
 }
+
+/**
+ * The same groups as groupDuplicates, reused until the slides change (Alina's review #15). Every pair is compared, so
+ * grouping took 1.6 s at 1,900 slides and 10.7 s at 5,000; search, smart search and library loads all asked for it on
+ * every request. The key is a fingerprint of each slide's id, deck, title and text in order, so adding, removing or
+ * renaming a slide, or any change to its text, regroups on the next request, and nothing else does. Working out the
+ * key reads each slide once (a few milliseconds at 5,000 slides). A few recent sets are kept, since search and the
+ * library page can ask about different sets of slides (for example sample decks only, when the database is down).
+ */
+const groupCache = new Map<string, DuplicateGroup[]>();
+const GROUP_CACHE_SIZE = 4;
+
+export function contentKey(slides: SlideText[]): string {
+  const h = createHash('sha256');
+  for (const s of slides) h.update(`${s.id}\u0000${s.sourceId}\u0000${s.title}\u0000${s.text}\u0001`);
+  return `${slides.length}:${h.digest('hex')}`;
+}
+
+export function cachedDuplicateGroups(slides: SlideText[]): DuplicateGroup[] {
+  const key = contentKey(slides);
+  const hit = groupCache.get(key);
+  if (hit) {
+    groupCache.delete(key);
+    groupCache.set(key, hit);
+    return hit;
+  }
+  const groups = groupDuplicates(slides);
+  groupCache.set(key, groups);
+  while (groupCache.size > GROUP_CACHE_SIZE) groupCache.delete(groupCache.keys().next().value!);
+  return groups;
+}

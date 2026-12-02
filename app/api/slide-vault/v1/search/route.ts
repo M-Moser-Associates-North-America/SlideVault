@@ -2,7 +2,7 @@ import {
   DEFAULT_LIMIT,
   fail,
   fixtureSlideTexts,
-  groupDuplicates,
+  cachedDuplicateGroups,
   listSlideTextsPg,
   loadLibraryIndex,
   ok,
@@ -59,16 +59,16 @@ export async function GET(request: Request) {
     return fail(503, 'LIBRARY_NOT_READY', 'The library is empty. Run `npm run ingest` or upload a deck.', true);
   }
 
-  // Duplicate grouping (PRD P1): one card per group, marked "also in N decks". Groups are
-  // worked out over the whole library each time, which is fine at prototype size (a few
-  // thousand slides); a stored group table is the follow-up for the full archive.
+  // Duplicate grouping (PRD P1): one card per group, marked "also in N decks". Groups are worked out
+  // once per set of slide texts and reused until a slide changes, so paging through the library
+  // doesn't regroup the whole corpus on every request (Alina's review #15).
   let texts: SlideText[] = fixtureSlideTexts(index);
   try {
     texts = [...texts, ...(await listSlideTextsPg())];
   } catch (e) {
     console.error('Postgres slide text unavailable, grouping fixture slides only', e);
   }
-  const groups = groupDuplicates(texts);
+  const groups = cachedDuplicateGroups(texts);
   const slideDeck = new Map(texts.map((t) => [t.id, t.sourceId]));
   // duplicates=all keeps every copy so a deck's page can list all its slides; the badge is still added.
   const collapse = url.searchParams.get('duplicates') !== 'all';

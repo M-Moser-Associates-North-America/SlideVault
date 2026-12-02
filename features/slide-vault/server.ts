@@ -8,6 +8,6 @@ export { ok, fail, file, ServiceError, toResponse } from './server/http';
 export { rateLimit, RATE_POLICIES } from './server/rate-limit';
 export { findDeckByHash, createDeck, insertSlides, markDeckReady, markDeckFailed, getDeck, getSlidePg, searchSlidesPg, listSlideTextsPg, listLibraryPg } from './server/pg-repository';
 export { uploadOriginal, uploadPreview, downloadPreview } from './server/storage';
-export { groupDuplicates, type SlideText } from './server/duplicates';
+export { cachedDuplicateGroups, groupDuplicates, type SlideText } from './server/duplicates';
 export { withDuplicateBadges, fixtureSlideTexts } from './server/services/duplicate-badges';
 export { buildLibrary, fixtureLibrary } from './server/services/library';
