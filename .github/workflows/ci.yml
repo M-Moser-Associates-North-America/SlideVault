@@ -1,0 +1,118 @@
+# Checks required before merge (docs/DELIVERY_PLAN.md: "Keep main releasable … with CI required before merge").
+# Deterministic: runs on the synthetic fixtures only; no secrets, no client material.
+name: CI
+
+on:
+  push:
+    branches: [main, schiffon, khushali, vincent]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Type check
+        run: npm run typecheck
+      - name: Lint
+        run: npm run lint
+      - name: Export acceptance checks
+        run: npm run test:export
+      - name: Looks from the deck file (FD-100)
+        run: npm run test:file-clues
+      - name: Combining decks into one file (FD-21; review #22)
+        run: npm run test:combine
+      - name: Production build
+        run: npm run build
+
+  database-tests:
+    # The database suites the hand-off lists (docs/foundry/RUNNING.md), against a disposable Postgres made new for
+    # this run and thrown away after it (Alina's review of PR #4, comment #25). The suites drop and recreate their
+    # tables, so they only ever run here or on a local test database, never on M Moser's Supabase. Synthetic data
+    # only; the settings below are for this throwaway database and are not secrets.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_PASSWORD: ci-only-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      SV_DB_HOST: localhost
+      SV_DB_PORT: '5432'
+      SV_DB_SSL: disable
+      SV_DB_USER: postgres
+      SV_DB_PASSWORD: ci-only-password
+      SV_DB_SCHEMA: slidevault_ci
+      SV_AI_PROVIDER: none
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Make the disposable test database (role, schema, pgvector)
+        run: psql "postgresql://postgres:ci-only-password@localhost:5432/postgres" -v ON_ERROR_STOP=1 -f scripts/ci-db-setup.sql
+      # One after another: the suites share table names, and each starts by recreating them.
+      - name: Tags (FD-53, FD-58)
+        run: npm run test:tags
+      - name: Search in context, tag filters, looks, Storyboard edits (review #6, #9, #18)
+        run: npm run test:search-context
+      - name: Packs and archive (FD-38, FD-39)
+        run: npm run test:packs
+      - name: Saved slides, drafts, activity (FD-37)
+        run: npm run test:user-data
+      - name: Meaning search with pgvector (FD-55)
+        run: npm run test:meaning
+      - name: Uploads that stop part-way, fail or arrive twice (review #3, #13)
+        run: npm run test:upload-recovery
+      - name: Story import keeps reviewed data on the right slide (review #12)
+        run: npm run test:story-import
+
+  browser-tests:
+    # Accessibility acceptance (docs/DESIGN_SYSTEM.md) against a production build of the synthetic library.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install LibreOffice and poppler (slide previews)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libreoffice-impress poppler-utils fonts-liberation
+      - run: npm ci
+      - name: Install Chromium for Playwright
+        run: npx playwright install --with-deps chromium
+      - name: Build the library index from the synthetic fixtures
+        run: npm run ingest
+      - name: Search, filters, Storyboard and slide ids on the synthetic library (review #6, #8, #9, #18, #37)
+        run: npm run test:smart-search
+      - name: Production build
+        run: npm run build
+      - name: Accessibility tests (axe-core, WCAG 2.2 AA + keyboard)
+        run: npm run test:a11y
+      - name: Keep the trace on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-traces
+          path: test-results/
+          retention-days: 7
