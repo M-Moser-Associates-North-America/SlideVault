@@ -7,6 +7,7 @@
  */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { disposableSchema } from './lib/test-database';
 
 const env = process.env;
 const localDb = ['localhost', '127.0.0.1'].includes(env.SV_DB_HOST ?? '') && env.SV_DB_SSL === 'disable';
@@ -125,9 +126,10 @@ check(gone.status === 404, 'an expired or unknown preview is a 404');
 
 // ---- Tags saved with an upload (local database only)
 if (localDb) {
+  // A brand-new schema for this part only, dropped at the end (Alina's review #11).
+  const testDb = await disposableSchema('upload_preview');
   const { sql } = await import('../features/slide-vault/server/db');
   const { addUploadTags } = await import('../features/slide-vault/server/tags');
-  await sql('drop table if exists free_tags, slide_pack_members, slide_packs, story_feedback, activity_events, user_settings, drafts, saved_slides, slide_downloads, slides, decks cascade');
   await sql(readFileSync(path.resolve(import.meta.dirname, '../features/slide-vault/server/sql/schema.sql'), 'utf8'));
   const [d] = await sql<{ id: string }>(`insert into decks (client, title, source_path, source_filename, file_path, file_hash, status, slide_count) values ('Acme', 'Deck', 'x', 'Deck', 'p', 'h', 'ready', 3) returning id`);
   await sql(`insert into slides (deck_id, slide_number) select $1, g from generate_series(1, 3) g`, [d.id]);
@@ -135,7 +137,7 @@ if (localDb) {
   const rows = await sql<{ target_kind: string; tag: string; added_by: string }>('select target_kind, tag, added_by from free_tags order by tag');
   check(n === 2 && rows.length === 2 && rows.some((r) => r.target_kind === 'deck' && r.tag === 'Healthcare') && rows.some((r) => r.target_kind === 'slide' && r.tag === 'Team') && rows.every((r) => r.added_by === 'Pat Doe'),
     'upload tags: deck and slide tags saved by who uploaded; blanks, too-long, repeats and unknown slides skipped', rows);
-  await sql('drop table if exists free_tags, slide_pack_members, slide_packs, story_feedback, activity_events, user_settings, drafts, saved_slides, slide_downloads, slides, decks cascade');
+  await testDb.drop();
 } else {
   console.log('Skipped the upload-tags part: no local test database (SV_DB_HOST=localhost, SV_DB_SSL=disable).');
 }

@@ -9,12 +9,15 @@
  */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { disposableSchema } from './lib/test-database';
 
 const env = process.env;
 if (!['localhost', '127.0.0.1'].includes(env.SV_DB_HOST ?? '') || env.SV_DB_SSL !== 'disable') {
   console.log('Skipped: test:user-data only runs against a local test database (SV_DB_HOST=localhost, SV_DB_SSL=disable).');
   process.exit(0);
 }
+// A brand-new schema for this run only, dropped at the end (Alina's review #11; scripts/lib/test-database.mts).
+const testDb = await disposableSchema('user-data');
 // The route helpers need the full SV_* set to count as "configured"; storage isn't used here.
 for (const k of ['SV_SUPABASE_URL', 'SV_SUPABASE_PUBLISHABLE_KEY', 'SV_STORAGE_EMAIL', 'SV_STORAGE_PASSWORD', 'SV_STORAGE_BUCKET', 'SV_STORAGE_PREFIX']) env[k] ??= 'unused-in-this-test';
 
@@ -44,7 +47,6 @@ function check(ok: boolean, label: string, detail: unknown = '') {
 }
 
 // Fresh tables, then the schema twice to prove it's safe to rerun.
-await sql('drop table if exists activity_events, user_settings, drafts, saved_slides, slide_downloads, slides, decks cascade');
 const schema = readFileSync(path.resolve(import.meta.dirname, '../features/slide-vault/server/sql/schema.sql'), 'utf8');
 await sql(schema);
 await sql(schema);
@@ -231,4 +233,5 @@ await activityRoute.PATCH(as('Dee3', 'PATCH', { optedIn: false }));
 check(((await suggested('Dee4')).body.data?.items as unknown[]).length === 0, 'role suggestions: someone opting out takes their activity with them, so the slide drops below 3 people');
 
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll user data checks passed');
+await testDb.drop();
 process.exit(failures ? 1 : 0);

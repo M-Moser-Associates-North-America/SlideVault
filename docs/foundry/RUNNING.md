@@ -74,9 +74,9 @@ Real decks, real client data and anything exported from the database stay out of
 
 ## Checks to run before opening a pull request
 
-The tests marked "local test database only" skip themselves unless `SV_DB_HOST=localhost` and `SV_DB_SSL=disable`, so they can never touch M Moser's real data. They create and drop their own tables.
+The tests marked "local test database only" skip themselves unless `SV_DB_HOST=localhost` and `SV_DB_SSL=disable`, so they can never touch M Moser's real data. Each run also makes a brand-new schema of its own (`sv_test_<suite>_<time>_<random>`), builds its tables there, and drops only that schema when it finishes (`scripts/lib/test-database.ts`), so a local database with your own work in it, or another suite running at the same time, is left alone. `SV_DB_SCHEMA` is ignored by these runs. If a run is killed part-way, its schema stays behind with synthetic rows only; `drop schema <name> cascade` removes it.
 
-CI runs all five against a disposable Postgres with pgvector, made new for each run (`database-tests` in `.github/workflows/ci.yml`). To run them the same way on your computer, start an empty Postgres with pgvector, run `scripts/ci-db-setup.sql` on it once as its superuser, then run the suites with `SV_DB_HOST=localhost SV_DB_SSL=disable SV_DB_PORT=<port> SV_DB_USER=postgres SV_DB_PASSWORD=<password> SV_DB_SCHEMA=slidevault_ci`. Use a database that holds nothing else: the suites drop and recreate their tables.
+CI runs all five against a disposable Postgres with pgvector, made new for each run (`database-tests` in `.github/workflows/ci.yml`). To run them the same way on your computer, start an empty Postgres with pgvector, run `scripts/ci-db-setup.sql` on it once as its superuser, then run the suites with `SV_DB_HOST=localhost SV_DB_SSL=disable SV_DB_PORT=<port> SV_DB_USER=postgres SV_DB_PASSWORD=<password>`. The login needs the right to create schemas and the `slidevault_developer` role, which that SQL file sets up.
 
 ```bash
 npm run typecheck        # TypeScript, strict
