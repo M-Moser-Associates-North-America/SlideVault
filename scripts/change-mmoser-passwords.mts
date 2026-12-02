@@ -13,6 +13,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { stdin, stdout } from 'node:process';
 import pg from 'pg';
 import { createClient } from '@supabase/supabase-js';
+import { dbClientConfig } from '../features/slide-vault/server/db-settings';
 
 function ask(prompt: string): Promise<string> {
   return new Promise((resolve) => {
@@ -69,10 +70,7 @@ function saveSetting(name: string, value: string) {
 
 // 1. Database password
 const dbPassword = await newPassword('database');
-const db = new pg.Client({
-  host: env.SV_DB_HOST, port: Number(env.SV_DB_PORT), database: env.SV_DB_NAME,
-  user: env.SV_DB_USER, password: env.SV_DB_PASSWORD, ssl: { rejectUnauthorized: false },
-});
+const db = new pg.Client(dbClientConfig(env));
 try {
   await db.connect();
   const role = (await db.query('select current_user as u')).rows[0].u as string;

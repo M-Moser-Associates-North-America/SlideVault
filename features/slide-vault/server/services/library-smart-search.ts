@@ -6,7 +6,7 @@ import { openAiCompatibleDeckFactsReader, type DeckFactsReader } from '../ai/dec
 import { cleanDeckTags, openAiCompatibleDeckTagsReader, slidesForTags, type DeckTagsReader, type UploadTagSuggestions } from '../ai/deck-tags';
 import { extractSlides } from '../../../../workers/slide-vault/processors/extract-text';
 import { openAiCompatibleStoryReader, type StoryReader } from '../ai/storyboard';
-import { groupDuplicates, type SlideText } from '../duplicates';
+import { cachedDuplicateGroups, type SlideText } from '../duplicates';
 import { hasMmoserConfig } from '../config';
 import { loadLibraryIndex } from '../library-repository';
 import { getSlideSummariesPg, listFilterValuesPg, listSlideTextsPg, smartSearchPg } from '../pg-repository';
@@ -406,7 +406,7 @@ export async function searchLibrary(query: string, limit: number, opts: { reader
 
   const texts: SlideText[] = [...fixtureSlideTexts(index), ...(await orWithoutDb('slide text', listSlideTextsPg, [] as SlideText[]))];
   const slideDeck = new Map(texts.map((t) => [t.id, t.sourceId]));
-  const badged = withDuplicateBadges(result.items.map((i) => i.slide), duplicatesOf(texts), slideDeck);
+  const badged = withDuplicateBadges(result.items.map((i) => i.slide), cachedDuplicateGroups(texts), slideDeck);
   // Real "Most downloaded" counts (FD-18); left off when there's no database.
   const counted = await withDownloadCounts(badged, (e) => console.error('Download counts unavailable', e));
   const byId = new Map(result.items.map((i) => [i.slide.id, i]));
@@ -426,17 +426,6 @@ export async function searchLibrary(query: string, limit: number, opts: { reader
   // The star on "Why it fits" only when the AI's stored reading of the slide shaped the sentence, not when it is a plain word match.
   const aiRead = (id: string) => { const r = readings.get(id); return !!r && !!intentWhy(wanted, r); };
   return { ...result, sections: asksForSections(query) ? askedSections(query) : undefined, sectionWords: sectionWordsIn(query), items: ordered.map((slide) => { const item = byId.get(slide.id)!; return { ...item, slide: { ...slide, section: sectionOf(slide.id) }, why: said(slide.id, item.why), aiRead: aiRead(slide.id) }; }) };
-}
-
-/**
- * Near-identical slides across the library, worked out once per set of slides (FD-94): grouping takes about 0.2 s
- * for the whole library and only changes when a deck is added or taken away or a slide renamed, not on every search.
- */
-let duplicateCache: { key: string; groups: ReturnType<typeof groupDuplicates> } | null = null;
-function duplicatesOf(texts: SlideText[]): ReturnType<typeof groupDuplicates> {
-  const key = `${texts.length}:${texts.map((t) => `${t.id}=${t.title}`).join('|')}`;
-  if (duplicateCache?.key !== key) duplicateCache = { key, groups: groupDuplicates(texts) };
-  return duplicateCache.groups;
 }
 
 /** Slide summaries by id for sample-deck and uploaded-deck slides alike (the database's are read in one go). */

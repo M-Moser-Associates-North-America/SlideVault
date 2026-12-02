@@ -1,5 +1,6 @@
 import 'server-only';
-import { fail } from './http';
+import { fail, ServiceError } from './http';
+import { checkPackageLimits, PackageLimitError } from './package-limits';
 
 /**
  * What an upload must be before anything reads it (docs/DECISIONS.md FD-93; docs/SECURITY_AND_OPERATIONS.md):
@@ -28,4 +29,17 @@ export async function checkUploadFile(file: File, max = uploadMaxBytes()): Promi
   const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
   const isZip = head[0] === 0x50 && head[1] === 0x4b && head[2] === 0x03 && head[3] === 0x04;
   return isZip ? null : fail(415, 'UNSUPPORTED_FILE_TYPE', 'That file is named .pptx but is not a PowerPoint file.');
+}
+
+/**
+ * What is inside the package: parts, unpacked size and expansion, read from the zip's table of contents before
+ * anything unpacks or converts it (package-limits.ts; Alina's review #2). Throws a ServiceError (413 or 422).
+ */
+export function assertUploadPackage(bytes: Uint8Array): void {
+  try {
+    checkPackageLimits(bytes);
+  } catch (e) {
+    if (e instanceof PackageLimitError) throw new ServiceError(e.status, e.status === 413 ? 'FILE_TOO_LARGE' : 'UPLOAD_FAILED', e.message);
+    throw e;
+  }
 }

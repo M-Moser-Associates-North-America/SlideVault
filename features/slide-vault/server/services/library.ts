@@ -1,6 +1,6 @@
 import 'server-only';
 import type { LibraryData, LibraryDeck, LibrarySlide } from '../../contracts/dto';
-import { groupDuplicates } from '../duplicates';
+import { cachedDuplicateGroups } from '../duplicates';
 import type { LibraryIndex } from '../library-repository';
 import { deckFacts } from './search';
 
@@ -41,7 +41,7 @@ export function fixtureLibrary(index: LibraryIndex | null, sectorOfSlide: (id: s
 export function buildLibrary(parts: { decks: LibraryDeck[]; slides: SlideWithoutGroup[] }[]): LibraryData {
   const decks = parts.flatMap((p) => p.decks);
   const slides = parts.flatMap((p) => p.slides);
-  const groups = groupDuplicates(slides.map((s) => ({ id: s.id, sourceId: s.deckId, title: s.title, text: s.text })));
+  const groups = cachedDuplicateGroups(slides.map((s) => ({ id: s.id, sourceId: s.deckId, title: s.title, text: s.text })));
   const groupOf = new Map(groups.flatMap((g) => g.slideIds.map((id) => [id, g.id] as const)));
   return { decks, slides: slides.map((s) => ({ ...s, duplicateGroupId: groupOf.get(s.id) ?? null })) };
 }

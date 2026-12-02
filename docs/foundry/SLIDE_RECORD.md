@@ -13,7 +13,7 @@ Locked in with the team 2026-10-12, matching `supabase/migrations/20261012223330
 | `title` | text | File name without `.pptx` |
 | `source_path` | text | The original folder path, kept for traceability |
 | `source_filename` | text | The original filename, unchanged. Not in the team's original list -- kept as a small, additive field alongside `title`, doesn't conflict with anything |
-| `file_path` | text | Where the untouched original lives in the `slide-originals` storage bucket |
+| `file_path` | text | Where the untouched original lives in the `slide-originals` storage bucket. Since review #13, `<prefix>/originals/<file_hash>.pptx`, chosen before anything is stored; older decks keep `<deck id>.pptx` |
 | `file_hash` | text, unique | SHA-256 of the original bytes. Duplicate uploads are rejected by this, not the filename -- confirmed live: re-uploading the same file returns 409 |
 | `source` | `upload` \| `sharepoint` | Always `upload` today |
 | `best_of_the_best` | boolean | Default false |
@@ -21,6 +21,8 @@ Locked in with the team 2026-10-12, matching `supabase/migrations/20261012223330
 | `slide_size` | text | `16:9` or `4:3`, read from the deck itself |
 | `status` | `queued` \| `processing` \| `ready` \| `failed` | |
 | `error` | text? | Plain-language reason when status is `failed` |
+| `job_heartbeat_at` | timestamptz? | Set every minute by the upload working on the deck, cleared when it ends. A deck still `processing` with no word for `SV_UPLOAD_LEASE_MIN` (default 15) is taken over by the next upload of the same file (review #3) |
+| `job_attempts` | integer | How many uploads have worked on this deck |
 | `uploaded_at` | timestamptz | |
 
 ## Slide record (`slides` table)

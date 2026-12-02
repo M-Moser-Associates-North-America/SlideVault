@@ -2,16 +2,20 @@
  * Story tags and free-form tags on slides (docs/DECISIONS.md FD-53), against a LOCAL test database.
  * It writes and deletes rows, so it only runs against a database on this computer with SSL off:
  *
- *   SV_DB_HOST=localhost SV_DB_SSL=disable SV_DB_PORT=... SV_DB_USER=... SV_DB_PASSWORD=... SV_DB_SCHEMA=... npm run test:tags
+ *   SV_DB_HOST=localhost SV_DB_SSL=disable SV_DB_PORT=... SV_DB_USER=... SV_DB_PASSWORD=... npm run test:tags
  */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { disposableSchema } from './lib/test-database';
 
 const env = process.env;
 if (!['localhost', '127.0.0.1'].includes(env.SV_DB_HOST ?? '') || env.SV_DB_SSL !== 'disable') {
   console.log('Skipped: test:tags only runs against a local test database (SV_DB_HOST=localhost, SV_DB_SSL=disable).');
   process.exit(0);
 }
+// A brand-new schema for this run only, dropped at the end (Alina's review #11; scripts/lib/test-database.mts).
+const usualSchema = env.SV_DB_SCHEMA;
+const testDb = await disposableSchema('tags');
 for (const k of ['SV_SUPABASE_URL', 'SV_SUPABASE_PUBLISHABLE_KEY', 'SV_STORAGE_EMAIL', 'SV_STORAGE_PASSWORD', 'SV_STORAGE_BUCKET', 'SV_STORAGE_PREFIX']) env[k] ??= 'unused-in-this-test';
 
 const { sql } = await import('../features/slide-vault/server/db');
@@ -29,6 +33,9 @@ function check(ok: boolean, label: string, detail: unknown = '') {
   if (!ok) failures++;
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${!ok && detail !== '' ? ` — ${JSON.stringify(detail)}` : ''}`);
 }
+
+check(testDb.name.startsWith('sv_test_tags_') && env.SV_DB_SCHEMA === testDb.name && testDb.name !== usualSchema,
+  'runs in a brand-new schema of its own, not SV_DB_SCHEMA (review #11)', { name: testDb.name, usualSchema });
 const call = async (fn: (r: Request, c: never) => Promise<Response>, method: string, body?: unknown, params: Record<string, string> = {}, user: string | null = 'Pat Doe') => {
   resetRateLimits();
   const headers: Record<string, string> = { 'content-type': 'application/json' };
@@ -37,7 +44,6 @@ const call = async (fn: (r: Request, c: never) => Promise<Response>, method: str
   return { status: res.status, json: (await res.json()) as { data?: Record<string, unknown> & unknown[]; error?: { code: string } } };
 };
 
-await sql('drop table if exists free_tags, slide_pack_members, slide_packs, story_feedback, activity_events, user_settings, drafts, saved_slides, slide_downloads, slides, decks cascade');
 const schema = readFileSync(path.resolve(import.meta.dirname, '../features/slide-vault/server/sql/schema.sql'), 'utf8');
 await sql(schema);
 const [d] = await sql<{ id: string }>(`insert into decks (client, title, source_path, source_filename, file_path, file_hash, status, slide_count) values ('Acme', 'Deck', 'x', 'Deck', 'p', 'h', 'ready', 3) returning id`);
@@ -131,5 +137,5 @@ check((await call(slideRoute.PATCH, 'PATCH', { title: 'x' }, { slideId: crypto.r
 check((await call(slideRoute.PATCH, 'PATCH', { title: 'x' }, { slideId: ids[0] }, null)).json.error?.code === 'SIGNED_OUT', 'signed out cannot rename');
 
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll tag checks passed');
-await sql('drop table if exists free_tags, slide_pack_members, slide_packs, story_feedback, activity_events, user_settings, drafts, saved_slides, slide_downloads, slides, decks cascade');
+await testDb.drop();
 process.exit(failures ? 1 : 0);

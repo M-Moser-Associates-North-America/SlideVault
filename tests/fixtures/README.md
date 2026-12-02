@@ -45,9 +45,28 @@ Real client decks are only for an export-quality check the product owner approve
 
 Notes:
 
-- The default ingest reads only the top level of `tests/fixtures/`, so this folder doesn't change the existing library, export checks or accessibility tests. Point `SLIDEVAULT_LIBRARY_DIR` at it once ingest reads subfolders.
+- `npm run ingest` reads `tests/fixtures/` and every folder under it, so by default the library holds all 21 synthetic decks: the 3 at the top level plus these 18. The export, combine and accessibility checks name the top-level decks they use, so the extra decks don't change them.
+- Decks are recorded by their path inside the library folder, which is how folder names give a deck its year, client and category (`server/folder-path.ts`).
 - Decks under `Best of the Best/<category>/` have no year in their path, so year should come back unknown from folder metadata.
 - The same deck appears in both folders on purpose, as a test case for duplicate grouping.
+
+### Loading a smaller set
+
+Ingest reads whatever folder `SLIDEVAULT_LIBRARY_DIR` names, with its subfolders (default: `tests/fixtures`). To load fewer decks, point it at a smaller folder, then run `npm run ingest` and restart the app:
+
+```bash
+# only the 18 SharePoint-style decks
+SLIDEVAULT_LIBRARY_DIR=tests/fixtures/sharepoint-library npm run ingest
+
+# one year of submittals
+SLIDEVAULT_LIBRARY_DIR=tests/fixtures/sharepoint-library/Submittals/2024 npm run ingest
+
+# only the 3 top-level decks: copy them to a folder of their own first
+mkdir -p /tmp/sv-small && cp tests/fixtures/*.pptx /tmp/sv-small/
+SLIDEVAULT_LIBRARY_DIR=/tmp/sv-small npm run ingest
+```
+
+The same setting can go in `.env.local`. Each run replaces the index in `SLIDEVAULT_DATA_DIR` (default `.data`), so set it back and ingest again to return to the full library.
 
 ### Search test queries
 

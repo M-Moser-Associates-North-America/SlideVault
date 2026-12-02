@@ -4,17 +4,20 @@
  * that only says the word, "2026" is a year, "banner" is a kind of slide, a tag like "Priya" is
  * searchable. ("Not relevant" is Schiffon's, on her search branch.)
  *
- *   SV_DB_HOST=localhost SV_DB_SSL=disable SV_DB_PORT=... SV_DB_USER=... SV_DB_PASSWORD=... SV_DB_SCHEMA=... npm run test:search-context
+ *   SV_DB_HOST=localhost SV_DB_SSL=disable SV_DB_PORT=... SV_DB_USER=... SV_DB_PASSWORD=... npm run test:search-context
  */
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { disposableSchema } from './lib/test-database';
 
 const env = process.env;
 if (!['localhost', '127.0.0.1'].includes(env.SV_DB_HOST ?? '') || env.SV_DB_SSL !== 'disable') {
   console.log('Skipped: test:search-context only runs against a local test database (SV_DB_HOST=localhost, SV_DB_SSL=disable).');
   process.exit(0);
 }
+// A brand-new schema for this run only, dropped at the end (Alina's review #11; scripts/lib/test-database.mts).
+const testDb = await disposableSchema('search-context');
 for (const k of ['SV_SUPABASE_URL', 'SV_SUPABASE_PUBLISHABLE_KEY', 'SV_STORAGE_EMAIL', 'SV_STORAGE_PASSWORD', 'SV_STORAGE_BUCKET', 'SV_STORAGE_PREFIX']) env[k] ??= 'unused-in-this-test';
 delete env.SV_EMBED_MODEL;
 env.SV_AI_PROVIDER = 'none';
@@ -33,7 +36,6 @@ function check(ok: boolean, label: string, detail: unknown = '') {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${!ok && detail !== '' ? ` — ${JSON.stringify(detail)}` : ''}`);
 }
 
-await sql('drop table if exists search_feedback, free_tags, slide_pack_members, slide_packs, story_feedback, activity_events, user_settings, drafts, saved_slides, slide_downloads, slides, decks cascade');
 await sql(readFileSync(path.resolve(import.meta.dirname, '../features/slide-vault/server/sql/schema.sql'), 'utf8'));
 type S = { title: string; text: string; type?: string; themes?: string[]; sectors?: string[]; reuse?: string };
 const deck = async (client: string, year: number, sector: string | null, slides: S[]) => {
@@ -194,5 +196,5 @@ check(fin.includes('Workplace for an investment firm') && fin.includes('Team'), 
   await sql('delete from decks where id = $1', [U]);
 }
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll search-in-context checks passed');
-await sql('drop table if exists search_feedback, free_tags, slide_pack_members, slide_packs, story_feedback, activity_events, user_settings, drafts, saved_slides, slide_downloads, slides, decks cascade');
+await testDb.drop();
 process.exit(failures ? 1 : 0);

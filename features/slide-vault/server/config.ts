@@ -21,22 +21,6 @@ export function readConfig(env: Record<string, string | undefined> = process.env
 }
 
 /**
- * Supabase (Postgres + storage), used by the upload path (supabase/migrations).
- * Validated lazily, only when a route actually needs it, so the existing fixture/JSON
- * path keeps working on a checkout that hasn't set these up yet.
- */
-export type SupabaseConfig = { url: string; serviceRoleKey: string };
-
-export function readSupabaseConfig(env: Record<string, string | undefined> = process.env): SupabaseConfig {
-  const url = env.SUPABASE_URL;
-  const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !serviceRoleKey) {
-    throw new Error('SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required for this operation. See env.example.');
-  }
-  return { url, serviceRoleKey };
-}
-
-/**
  * M Moser's Supabase project (FD-12): a personal database login plus a Storage account, both
  * from Alina. Read from SV_* settings in .env.local; never commit them. Validated lazily, only
  * when a route needs the database or Storage, so the fixture-only app still runs without them.

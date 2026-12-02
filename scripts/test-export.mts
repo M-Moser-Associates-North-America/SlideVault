@@ -230,6 +230,24 @@ for (const [bad, label] of [
   await expectError('rejects the same slide twice across a mixed selection (400)', [item(nw, 1), item(hb, 1), item(nw, 1)], 400);
   await expectError('rejects an outdated version (400)', [{ slideId: `${nw.fileName}#1`, sourceVersionId: 'ver_outdated' }], 400);
   await expectError('rejects an unknown slide (400)', [{ slideId: 'sld_unknown', sourceVersionId: nw.versionId }], 400);
+
+  // Alina's review #17: the index entry was made from one file, then another file was put at the same path.
+  // Here the index records Harbor Bank's hash for northwind-capabilities.pptx, as if Northwind replaced it later.
+  const replaced: LibraryIndex = { ...index, sources: [{ ...nw, sha256: hb.sha256 }, hb] };
+  try {
+    await exportSlides(replaced, request([item(nw, 1)]));
+    check(false, 'a file replaced at the indexed path is refused, not exported as the old selection (409)');
+  } catch (e) {
+    check(e instanceof ServiceError && e.status === 409 && e.code === 'CONFLICT',
+      'a file replaced at the indexed path is refused, not exported as the old selection (409)', (e as Error).message);
+  }
+  const noHash: LibraryIndex = { ...index, sources: [{ ...nw, sha256: '' }, hb] };
+  try {
+    await exportSlides(noHash, request([item(nw, 1)]));
+    check(false, 'a deck with no recorded hash is refused rather than exported unverified (409)');
+  } catch (e) {
+    check(e instanceof ServiceError && e.status === 409, 'a deck with no recorded hash is refused rather than exported unverified (409)', (e as Error).message);
+  }
 }
 
 // --- 5b. uploaded decks (Postgres + storage), using a fake store instead of a real Supabase project ---
@@ -238,7 +256,7 @@ for (const [bad, label] of [
   const deckId = '11111111-1111-4111-8111-111111111111';
   const up = (n: number, extra: Partial<ExportableSlide> = {}): ExportableSlide => ({
     slideId: `00000000-0000-4000-8000-00000000000${n}`, slideNumber: n, title: `Uploaded slide ${n}`, deckId,
-    deckTitle: 'Uploaded Northwind', deckVersionId: 'hash_uploaded', originalStorageKey: `${deckId}/original.pptx`, deckReady: true, ...extra,
+    deckTitle: 'Uploaded Northwind', deckVersionId: sha(northwindBytes), originalStorageKey: `${deckId}/original.pptx`, deckReady: true, ...extra,
   });
   const store: ExportableSlide[] = [up(1), up(2), up(3)];
   const loaded: string[] = [];
@@ -259,7 +277,7 @@ for (const [bad, label] of [
   // a fixture slide and an uploaded slide together -> a zip of two files
   const fixtureIndex: LibraryIndex = {
     generatedAt: new Date().toISOString(),
-    sources: [{ id: 'src_hb', title: 'Harbor Bank', fileName: 'harbor-bank-proposal.pptx', versionId: 'ver_hb', sha256: '',
+    sources: [{ id: 'src_hb', title: 'Harbor Bank', fileName: 'harbor-bank-proposal.pptx', versionId: 'ver_hb', sha256: sha(load('harbor-bank-proposal.pptx')),
       slides: [{ id: 'hb#1', number: 1, title: 'Slide 1', text: '', hidden: false }] }],
   } as LibraryIndex;
   const both = await exportSlides(fixtureIndex, req([{ slideId: 'hb#1', sourceVersionId: 'ver_hb' }, pick(store[1])]), fake);
@@ -279,6 +297,8 @@ for (const [bad, label] of [
   await expectUploadError('uploaded deck: rejects a slide from a deck that is still processing (400)', [pick(store[0])], 400,
     { ...fake, findSlides: async () => [up(1, { deckReady: false })] });
   await expectUploadError('uploaded deck: rejects an unknown slide (400)', [{ slideId: '99999999-9999-4999-8999-999999999999', sourceVersionId: 'x' }], 400);
+  await expectUploadError('uploaded deck: different bytes under the same storage key are refused (409, review #17)', [pick(store[0])], 409,
+    { ...fake, loadOriginal: async () => load('harbor-bank-proposal.pptx') });
   await expectUploadError('uploaded deck: storage outage gives a clear try-again error (503)', [pick(store[0])], 503,
     { ...fake, loadOriginal: async () => { throw new Error('storage down'); } });
 }

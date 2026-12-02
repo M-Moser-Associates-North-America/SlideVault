@@ -3,19 +3,22 @@
  * pgvector extension, and a stand-in embedding model this test runs itself (so no AI is needed and
  * nothing leaves the computer). Skipped unless SV_DB_HOST is localhost with SV_DB_SSL=disable.
  *
- *   SV_DB_HOST=localhost SV_DB_SSL=disable SV_DB_PORT=... SV_DB_USER=... SV_DB_PASSWORD=... SV_DB_SCHEMA=... npm run test:meaning
+ *   SV_DB_HOST=localhost SV_DB_SSL=disable SV_DB_PORT=... SV_DB_USER=... SV_DB_PASSWORD=... npm run test:meaning
  */
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { disposableSchema } from './lib/test-database';
 
 const env = process.env;
 if (!['localhost', '127.0.0.1'].includes(env.SV_DB_HOST ?? '') || env.SV_DB_SSL !== 'disable') {
   console.log('Skipped: test:meaning only runs against a local test database with pgvector (SV_DB_HOST=localhost, SV_DB_SSL=disable).');
   process.exit(0);
 }
+// A brand-new schema for this run only, dropped at the end (Alina's review #11; scripts/lib/test-database.mts).
+const testDb = await disposableSchema('meaning');
 for (const k of ['SV_SUPABASE_URL', 'SV_SUPABASE_PUBLISHABLE_KEY', 'SV_STORAGE_EMAIL', 'SV_STORAGE_PASSWORD', 'SV_STORAGE_BUCKET', 'SV_STORAGE_PREFIX']) env[k] ??= 'unused-in-this-test';
 
 // A stand-in embedding model: words with the same meaning share a direction, other words spread thinly.
@@ -59,7 +62,6 @@ const root = path.resolve(import.meta.dirname, '..');
 // Run the scripts the way people do; async, so this process keeps answering as the stand-in model.
 const run = async (script: string, ...args: string[]) => (await promisify(execFile)(process.execPath, ['--import', 'tsx', path.join(root, 'scripts', script), ...args], { env, encoding: 'utf8', cwd: root })).stdout;
 
-await sql('drop table if exists slide_embeddings, free_tags, slide_pack_members, slide_packs, story_feedback, activity_events, user_settings, drafts, saved_slides, slide_downloads, slides, decks cascade');
 await sql(readFileSync(path.join(root, 'features/slide-vault/server/sql/schema.sql'), 'utf8'));
 const deck = async (title: string, client: string, slides: [string, string][], archived = false) => {
   const [d] = await sql<{ id: string }>(
@@ -195,5 +197,5 @@ const off = (await (await route.GET(new Request('http://localhost/x?q=team'))).j
 check(off.data.available === false, 'the route says it is unavailable instead of failing');
 
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll meaning search checks passed');
-await sql('drop table if exists slide_embeddings, free_tags, slide_pack_members, slide_packs, story_feedback, activity_events, user_settings, drafts, saved_slides, slide_downloads, slides, decks cascade');
+await testDb.drop();
 process.exit(failures ? 1 : 0);

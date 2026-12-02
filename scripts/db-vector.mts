@@ -8,6 +8,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import pg from 'pg';
+import { dbClientConfig } from '../features/slide-vault/server/db-settings';
 
 const root = path.resolve(import.meta.dirname, '..');
 const env: Record<string, string> = {};
@@ -19,8 +20,7 @@ if (existsSync(envFile)) {
   }
 }
 for (const [k, v] of Object.entries(process.env)) if (k.startsWith('SV_DB_') && v) env[k] = v;
-const ssl = env.SV_DB_SSL === 'disable' ? false : env.SV_DB_CA_FILE ? { ca: readFileSync(env.SV_DB_CA_FILE, 'utf8'), rejectUnauthorized: true } : { rejectUnauthorized: false };
-const client = new pg.Client({ host: env.SV_DB_HOST, port: Number(env.SV_DB_PORT), database: env.SV_DB_NAME || 'postgres', user: env.SV_DB_USER, password: env.SV_DB_PASSWORD, ssl });
+const client = new pg.Client(dbClientConfig(env));
 await client.connect();
 try {
   const ext = (await client.query<{ schema: string; version: string }>(`select extnamespace::regnamespace::text as schema, extversion as version from pg_extension where extname = 'vector'`)).rows[0];

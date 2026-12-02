@@ -15,7 +15,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { SlideSummary } from '../features/slide-vault/contracts/dto';
-import { groupDuplicates, type SlideText } from '../features/slide-vault/server/duplicates';
+import { cachedDuplicateGroups, groupDuplicates, type SlideText } from '../features/slide-vault/server/duplicates';
 import { withDuplicateBadges } from '../features/slide-vault/server/services/duplicate-badges';
 import { extractSlides } from '../workers/slide-vault/processors/extract-text';
 
@@ -111,6 +111,32 @@ check(oneCopy.length === 1 && oneCopy[0].alsoIn?.otherDeckCount === (valueGroup?
 // The first result from a group is the one kept
 const order = withDuplicateBadges([summary(values[3]), summary(values[0])], groups, slideDeck);
 check(order.length === 1 && order[0].id === values[3].id, 'when several copies match, the first result is the card shown');
+
+// --- Groups reused until the slides change (Alina's review #15) ---
+{
+  // A synthetic corpus of 3,000 slides: every 10th is a copy of another deck's slide, so there are groups to find.
+  const words = ['office', 'workplace', 'strategy', 'design', 'client', 'team', 'approach', 'budget', 'timeline', 'values', 'people', 'space', 'floor', 'plan', 'lighting', 'acoustics'];
+  const big: SlideText[] = Array.from({ length: 3000 }, (_, i) => {
+    const n = i % 10 === 0 ? i - 5 : i;
+    const text = Array.from({ length: 12 }, (_, k) => `${words[(n * 7 + k * 3) % words.length]}${(n * 31 + k) % 97}`).join(' ');
+    return { id: `big#${i}`, sourceId: `deck${Math.floor(i / 20)}`, title: `Slide ${n % 50}`, text };
+  });
+  const t0 = performance.now();
+  const first = cachedDuplicateGroups(big);
+  const t1 = performance.now();
+  const again = cachedDuplicateGroups(big.map((s) => ({ ...s })));
+  const t2 = performance.now();
+  check(again === first, `the same slides reuse the groups instead of regrouping (first ${Math.round(t1 - t0)} ms, then ${Math.round(t2 - t1)} ms)`);
+  check(t2 - t1 < Math.max(50, (t1 - t0) / 5), 'reusing is much faster than grouping', `${Math.round(t2 - t1)} ms vs ${Math.round(t1 - t0)} ms`);
+  check(JSON.stringify(first) === JSON.stringify(groupDuplicates(big)), 'reused groups are exactly what grouping gives');
+  const edited = big.map((s, i) => (i === 7 ? { ...s, text: big[2].text, title: big[2].title } : s));
+  const regrouped = cachedDuplicateGroups(edited);
+  check(regrouped !== first && JSON.stringify(regrouped) === JSON.stringify(groupDuplicates(edited)), 'changing one slide\'s text regroups on the next request');
+  const renamed = big.map((s, i) => (i === 0 ? { ...s, title: `${s.title} (renamed)` } : s));
+  check(cachedDuplicateGroups(renamed) !== first, 'renaming a slide regroups too');
+  check(cachedDuplicateGroups(big.slice(1)) !== first, 'removing a slide regroups too');
+  check(cachedDuplicateGroups(big) === first, 'going back to the earlier slides reuses the earlier groups');
+}
 
 function grouped0() { return groups.reduce((n, g) => n + g.slideIds.length, 0); }
 const grouped = groups.reduce((n, g) => n + g.slideIds.length, 0);

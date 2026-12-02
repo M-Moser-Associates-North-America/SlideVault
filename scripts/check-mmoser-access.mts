@@ -9,6 +9,7 @@
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import { createClient } from '@supabase/supabase-js';
+import { dbClientConfig } from '../features/slide-vault/server/db-settings';
 
 const env: Record<string, string> = {};
 for (const line of readFileSync('.env.local', 'utf8').split('\n')) {
@@ -26,11 +27,7 @@ const ok = (label: string, yes: boolean, detail = '') => console.log(`${yes ? 'Y
 const schema = env.SV_DB_SCHEMA;
 
 // 1. Database
-const db = new pg.Client({
-  host: env.SV_DB_HOST, port: Number(env.SV_DB_PORT), database: env.SV_DB_NAME,
-  user: env.SV_DB_USER, password: env.SV_DB_PASSWORD,
-  ssl: { rejectUnauthorized: false }, connectionTimeoutMillis: 15000,
-});
+const db = new pg.Client(dbClientConfig(env, { connectionTimeoutMillis: 15000 }));
 try {
   await db.connect();
   ok('database login works', true);

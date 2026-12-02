@@ -3,16 +3,19 @@
  * test database. It writes and deletes rows, so it refuses to run against anything but a database on
  * this computer with SSL off, never M Moser's project:
  *
- *   SV_DB_HOST=localhost SV_DB_SSL=disable SV_DB_PORT=... SV_DB_USER=... SV_DB_PASSWORD=... SV_DB_SCHEMA=... npm run test:packs
+ *   SV_DB_HOST=localhost SV_DB_SSL=disable SV_DB_PORT=... SV_DB_USER=... SV_DB_PASSWORD=... npm run test:packs
  */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { disposableSchema } from './lib/test-database';
 
 const env = process.env;
 if (!['localhost', '127.0.0.1'].includes(env.SV_DB_HOST ?? '') || env.SV_DB_SSL !== 'disable') {
   console.log('Skipped: test:packs only runs against a local test database (SV_DB_HOST=localhost, SV_DB_SSL=disable).');
   process.exit(0);
 }
+// A brand-new schema for this run only, dropped at the end (Alina's review #11; scripts/lib/test-database.mts).
+const testDb = await disposableSchema('packs');
 for (const k of ['SV_SUPABASE_URL', 'SV_SUPABASE_PUBLISHABLE_KEY', 'SV_STORAGE_EMAIL', 'SV_STORAGE_PASSWORD', 'SV_STORAGE_BUCKET', 'SV_STORAGE_PREFIX']) env[k] ??= 'unused-in-this-test';
 
 const { sql } = await import('../features/slide-vault/server/db');
@@ -38,7 +41,6 @@ const call = async (fn: (r: Request, c: never) => Promise<Response>, method: str
 };
 
 // Fresh tables, then the schema twice to prove it's safe to rerun.
-await sql('drop table if exists free_tags, slide_pack_members, slide_packs, story_feedback, activity_events, user_settings, drafts, saved_slides, slide_downloads, slides, decks cascade');
 const schema = readFileSync(path.resolve(import.meta.dirname, '../features/slide-vault/server/sql/schema.sql'), 'utf8');
 await sql(schema);
 await sql(schema);
@@ -136,5 +138,5 @@ const all = await searchSlidesPg('', 1000);
 check(all.filter((s) => s.provenance.sourceId === C.id).length === 1200 && all.length === 1209, 'listing the library returns every slide (no 1,000 cap)', all.length);
 
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll pack, archive and deck-detail checks passed');
-await sql('drop table if exists free_tags, slide_pack_members, slide_packs, story_feedback, activity_events, user_settings, drafts, saved_slides, slide_downloads, slides, decks cascade');
+await testDb.drop();
 process.exit(failures ? 1 : 0);

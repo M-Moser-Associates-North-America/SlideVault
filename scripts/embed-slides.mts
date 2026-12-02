@@ -13,6 +13,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import pg from 'pg';
 import { embed, readEmbedConfig, slideEmbedText, sourceHash, toVectorLiteral } from '../features/slide-vault/server/embeddings';
+import { dbClientConfig } from '../features/slide-vault/server/db-settings';
 
 const yes = process.argv.includes('--yes');
 const root = path.resolve(import.meta.dirname, '..');
@@ -31,8 +32,7 @@ if (!config) {
   process.exit(1);
 }
 
-const ssl = env.SV_DB_SSL === 'disable' ? false : env.SV_DB_CA_FILE ? { ca: readFileSync(env.SV_DB_CA_FILE, 'utf8'), rejectUnauthorized: true } : { rejectUnauthorized: false };
-const client = new pg.Client({ host: env.SV_DB_HOST, port: Number(env.SV_DB_PORT), database: env.SV_DB_NAME || 'postgres', user: env.SV_DB_USER, password: env.SV_DB_PASSWORD, ssl });
+const client = new pg.Client(dbClientConfig(env));
 await client.connect();
 await client.query(`set role slidevault_developer; set search_path to ${pg.escapeIdentifier(env.SV_DB_SCHEMA)}, public, extensions`);
 const hasTable = (await client.query(`select 1 from information_schema.tables where table_schema = $1 and table_name = 'slide_embeddings'`, [env.SV_DB_SCHEMA])).rowCount;
