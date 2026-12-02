@@ -1,5 +1,5 @@
-import { fail, ok, RATE_POLICIES, rateLimit } from '@/features/slide-vault/server';
-import { checkUploadFile, checkUploadSize } from '@/features/slide-vault/server/upload-guard';
+import { fail, ok, RATE_POLICIES, rateLimit, ServiceError, toResponse } from '@/features/slide-vault/server';
+import { assertUploadPackage, checkUploadFile, checkUploadSize } from '@/features/slide-vault/server/upload-guard';
 import { asPerson } from '@/features/slide-vault/server/ai/usage';
 import { userOf } from '@/features/slide-vault/server/principal';
 import type { DeckFactsReader } from '@/features/slide-vault/server/ai/deck-facts';
@@ -40,6 +40,7 @@ export async function POST(request: Request) {
 
   try {
     const bytes = new Uint8Array(await file.arrayBuffer());
+    assertUploadPackage(bytes);
     const folderPath = (form.get('folderPath') as string | null)?.trim() || null;
     const read = form.get('read') === 'true';
     const facts = await asPerson(userOf(request), () => suggestUploadFacts(file.name, bytes, { reader, read, folderPath }));
@@ -47,6 +48,7 @@ export async function POST(request: Request) {
     const tags = read && form.get('tags') === 'true' ? await asPerson(userOf(request), () => suggestUploadTags(file.name, bytes, { reader: configuredDeckTagsReader(), clientName: facts.suggestions.client?.value ?? null })) : null;
     return ok(tags && (tags.deck.length || Object.keys(tags.slides).length) ? { ...facts, tags } : facts);
   } catch (e) {
+    if (e instanceof ServiceError) return toResponse(e);
     console.error('Deck suggestions failed', e);
     return fail(422, 'UPLOAD_FAILED', 'This file could not be read. Check it opens in PowerPoint and try again.');
   }

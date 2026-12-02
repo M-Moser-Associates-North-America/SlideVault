@@ -13,6 +13,7 @@ import { createDeck, fillEmptySlideLooks, findDeckByHash, insertSlides, markDeck
 import { readFileFacts } from '../file-facts';
 import { readSlideSize } from '../slide-size';
 import { uploadOriginal, uploadPreview } from '../storage';
+import { assertUploadPackage } from '../upload-guard';
 import { cachedPreviewDir } from './upload-preview';
 
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
@@ -44,6 +45,8 @@ export async function processUpload(fileName: string, bytes: Uint8Array, meta: U
   if (!fileName.toLowerCase().endsWith('.pptx')) {
     throw new ServiceError(415, 'UNSUPPORTED_FILE_TYPE', 'Only .pptx files are accepted.');
   }
+  // What's inside, before anything is stored, unpacked or converted (review #2).
+  assertUploadPackage(bytes);
 
   const fileHash = sha256(bytes);
   const existing = await findDeckByHash(fileHash);

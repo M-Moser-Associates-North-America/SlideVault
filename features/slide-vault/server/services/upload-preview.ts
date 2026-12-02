@@ -8,6 +8,7 @@ import { renderPreviews } from '../../../../workers/slide-vault/processors/rende
 import type { UploadPreview } from '../../contracts/dto';
 import { ServiceError } from '../http';
 import { findDeckByHash } from '../pg-repository';
+import { assertUploadPackage } from '../upload-guard';
 
 /**
  * Upload preview (docs/DECISIONS.md FD-54): the slides of a chosen .pptx as pictures, before anything
@@ -42,6 +43,8 @@ function sweep() {
 
 export async function previewUpload(fileName: string, bytes: Uint8Array): Promise<UploadPreview> {
   if (!fileName.toLowerCase().endsWith('.pptx')) throw new ServiceError(415, 'UNSUPPORTED_FILE_TYPE', 'Only .pptx files are accepted.');
+  // What's inside, before anything unpacks or converts it (review #2).
+  assertUploadPackage(bytes);
   sweep();
   const hash = createHash('sha256').update(bytes).digest('hex');
   let dir = cachedPreviewDir(hash);
