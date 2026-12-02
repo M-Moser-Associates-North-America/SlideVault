@@ -1,6 +1,7 @@
 import 'server-only';
 import JSZip from 'jszip';
-import { DOMParser, XMLSerializer, type Document, type Element } from '@xmldom/xmldom';
+import type { Element } from '@xmldom/xmldom';
+import { NS, REL, PRESENTATION, parse, serialize, elements, relsPathFor, dirOf, resolveTarget, relativeTarget, readRels, slideParts } from './pptx-package';
 import { slideDimensions } from './slide-size';
 
 /**
@@ -21,18 +22,6 @@ import { slideDimensions } from './slide-size';
  * them looking stretched, so that case throws MixedSlideSizesError and the caller falls back to a zip.
  */
 
-const NS = {
-  p: 'http://schemas.openxmlformats.org/presentationml/2006/main',
-  r: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships',
-  rel: 'http://schemas.openxmlformats.org/package/2006/relationships',
-  ct: 'http://schemas.openxmlformats.org/package/2006/content-types',
-};
-const REL = {
-  slide: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide',
-  slideMaster: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster',
-  slideLayout: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout',
-};
-const PRES = 'ppt/presentation.xml';
 const MASTER_CT = 'application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml';
 
 export class MixedSlideSizesError extends Error {
@@ -53,68 +42,17 @@ export type CombineDeck = { bytes: Uint8Array };
 /** One entry per slide in the final file: which deck, and which slide of that deck's trimmed package (1-based). */
 export type CombineOrder = { deck: number; slide: number }[];
 
-const parse = (xml: string): Document => new DOMParser().parseFromString(xml, 'application/xml');
-const serialize = (doc: Document): string => new XMLSerializer().serializeToString(doc);
-const els = (doc: Document | Element, ns: string, name: string): Element[] => Array.from(doc.getElementsByTagNameNS(ns, name)) as Element[];
-
-const relsPathFor = (part: string) => {
-  if (part === '') return '_rels/.rels';
-  const i = part.lastIndexOf('/');
-  return `${part.slice(0, i + 1)}_rels/${part.slice(i + 1)}.rels`;
-};
-const dirOf = (part: string) => (part.includes('/') ? part.slice(0, part.lastIndexOf('/') + 1) : '');
-const resolveTarget = (owner: string, target: string) => {
-  if (target.startsWith('/')) return target.slice(1);
-  const out: string[] = [];
-  for (const seg of (dirOf(owner) + target).split('/')) {
-    if (seg === '..') out.pop();
-    else if (seg !== '.' && seg !== '') out.push(seg);
-  }
-  return out.join('/');
-};
-/** The relative Target that points from `owner` to `part`. */
-const relativeTarget = (owner: string, part: string) => {
-  const from = dirOf(owner).split('/').filter(Boolean);
-  const to = part.split('/');
-  let i = 0;
-  while (i < from.length && i < to.length - 1 && from[i] === to[i]) i++;
-  return [...Array(from.length - i).fill('..'), ...to.slice(i)].join('/');
-};
-
-type Rel = { el: Element; id: string; type: string; target: string; external: boolean };
-async function readRels(zip: JSZip, owner: string): Promise<{ doc: Document; rels: Rel[] } | null> {
-  const f = zip.file(relsPathFor(owner));
-  if (!f) return null;
-  const doc = parse(await f.async('string'));
-  const rels = els(doc, NS.rel, 'Relationship').map((el) => ({
-    el,
-    id: el.getAttribute('Id') ?? '',
-    type: el.getAttribute('Type') ?? '',
-    target: el.getAttribute('Target') ?? '',
-    external: el.getAttribute('TargetMode') === 'External',
-  }));
-  return { doc, rels };
-}
-
-/** Slide parts of a package, in slide-list order. */
-async function slideParts(zip: JSZip): Promise<{ part: string; sldId: Element }[]> {
-  const pres = parse(await zip.file(PRES)!.async('string'));
-  const rels = (await readRels(zip, PRES))!.rels;
-  const byId = new Map(rels.map((r) => [r.id, resolveTarget(PRES, r.target)]));
-  return els(pres, NS.p, 'sldId').map((sldId) => ({ part: byId.get(sldId.getAttributeNS(NS.r, 'id') ?? '')!, sldId }));
-}
-
 /** The deck's slide size as "cx x cy", read by the parser upload uses (slide-size.ts); null when it can't be read. */
 async function slideSize(zip: JSZip): Promise<string | null> {
-  const size = slideDimensions(await zip.file(PRES)!.async('string'));
+  const size = slideDimensions(await zip.file(PRESENTATION)!.async('string'));
   return size ? `${size.cx}x${size.cy}` : null;
 }
 
 /** Content types: Override by part name, else Default by extension. */
 async function contentTypes(zip: JSZip) {
   const doc = parse(await zip.file('[Content_Types].xml')!.async('string'));
-  const overrides = new Map(els(doc, NS.ct, 'Override').map((o) => [(o.getAttribute('PartName') ?? '').replace(/^\//, ''), o.getAttribute('ContentType') ?? '']));
-  const defaults = new Map(els(doc, NS.ct, 'Default').map((d) => [(d.getAttribute('Extension') ?? '').toLowerCase(), d.getAttribute('ContentType') ?? '']));
+  const overrides = new Map(elements(doc, NS.ct, 'Override').map((o) => [(o.getAttribute('PartName') ?? '').replace(/^\//, ''), o.getAttribute('ContentType') ?? '']));
+  const defaults = new Map(elements(doc, NS.ct, 'Default').map((d) => [(d.getAttribute('Extension') ?? '').toLowerCase(), d.getAttribute('ContentType') ?? '']));
   return { doc, overrides, defaults, typeOf: (part: string) => overrides.get(part) ?? defaults.get(part.split('.').pop()!.toLowerCase()) ?? null };
 }
 
@@ -161,23 +99,23 @@ export async function combineDecks(decks: CombineDeck[], order: CombineOrder): P
     return name;
   };
 
-  const presDoc = parse(await base.file(PRES)!.async('string'));
-  const presRels = (await readRels(base, PRES))!;
+  const presDoc = parse(await base.file(PRESENTATION)!.async('string'));
+  const presRels = (await readRels(base, PRESENTATION))!;
   const presRoot = presRels.doc.documentElement!;
   let relN = Math.max(0, ...presRels.rels.map((r) => Number(r.id.replace(/\D/g, '')) || 0));
   const newRelId = () => `rId${++relN}`;
 
   // Master and layout ids share one number space (2147483648 and up); slide ids start at 256.
-  const masterIdLst = els(presDoc, NS.p, 'sldMasterIdLst')[0];
-  const sldIdLst = els(presDoc, NS.p, 'sldIdLst')[0];
+  const masterIdLst = elements(presDoc, NS.p, 'sldMasterIdLst')[0];
+  const sldIdLst = elements(presDoc, NS.p, 'sldIdLst')[0];
   let topId = 2147483647;
   const noteId = (v: string | null) => (topId = Math.max(topId, Number(v) || 0));
-  els(presDoc, NS.p, 'sldMasterId').forEach((e) => noteId(e.getAttribute('id')));
+  elements(presDoc, NS.p, 'sldMasterId').forEach((e) => noteId(e.getAttribute('id')));
   for (const r of presRels.rels.filter((x) => x.type === REL.slideMaster)) {
-    const m = parse(await base.file(resolveTarget(PRES, r.target))!.async('string'));
-    els(m, NS.p, 'sldLayoutId').forEach((e) => noteId(e.getAttribute('id')));
+    const m = parse(await base.file(resolveTarget(PRESENTATION, r.target))!.async('string'));
+    elements(m, NS.p, 'sldLayoutId').forEach((e) => noteId(e.getAttribute('id')));
   }
-  let slideIdN = Math.max(255, ...els(presDoc, NS.p, 'sldId').map((e) => Number(e.getAttribute('id')) || 0));
+  let slideIdN = Math.max(255, ...elements(presDoc, NS.p, 'sldId').map((e) => Number(e.getAttribute('id')) || 0));
 
   // Slide-list entries for every deck's slides, to order at the end. Deck 0's are already there.
   const entries: Element[][] = [(await slideParts(base)).map((s) => s.sldId)];
@@ -198,7 +136,7 @@ export async function combineDecks(decks: CombineDeck[], order: CombineOrder): P
       if (type === MASTER_CT) {
         // Give this master's layouts fresh ids so they never clash with the base deck's.
         const m = parse(new TextDecoder().decode(content));
-        for (const e of els(m, NS.p, 'sldLayoutId')) e.setAttribute('id', String(++topId));
+        for (const e of elements(m, NS.p, 'sldLayoutId')) e.setAttribute('id', String(++topId));
         content = new TextEncoder().encode(serialize(m));
       }
       base.file(to, content);
@@ -232,7 +170,7 @@ export async function combineDecks(decks: CombineDeck[], order: CombineOrder): P
       const rel = presRels.doc.createElementNS(NS.rel, 'Relationship');
       rel.setAttribute('Id', rid);
       rel.setAttribute('Type', REL.slideMaster);
-      rel.setAttribute('Target', relativeTarget(PRES, to));
+      rel.setAttribute('Target', relativeTarget(PRESENTATION, to));
       presRoot.appendChild(rel);
       const m = presDoc.createElementNS(NS.p, 'p:sldMasterId');
       m.setAttribute('id', String(++topId));
@@ -247,7 +185,7 @@ export async function combineDecks(decks: CombineDeck[], order: CombineOrder): P
         const rel = presRels.doc.createElementNS(NS.rel, 'Relationship');
         rel.setAttribute('Id', rid);
         rel.setAttribute('Type', REL.slide);
-        rel.setAttribute('Target', relativeTarget(PRES, rename.get(s.part)!));
+        rel.setAttribute('Target', relativeTarget(PRESENTATION, rename.get(s.part)!));
         presRoot.appendChild(rel);
         const e = presDoc.createElementNS(NS.p, 'p:sldId');
         e.setAttribute('id', String(++slideIdN));
@@ -266,11 +204,11 @@ export async function combineDecks(decks: CombineDeck[], order: CombineOrder): P
     return e;
   });
   if (ordered.length !== entries.reduce((n, list) => n + list.length, 0)) throw new Error('The combine order must list every slide once.');
-  for (const e of els(presDoc, NS.p, 'sldId')) sldIdLst.removeChild(e);
+  for (const e of elements(presDoc, NS.p, 'sldId')) sldIdLst.removeChild(e);
   for (const e of ordered) sldIdLst.appendChild(e);
 
-  base.file(PRES, serialize(presDoc));
-  base.file(relsPathFor(PRES), serialize(presRels.doc));
+  base.file(PRESENTATION, serialize(presDoc));
+  base.file(relsPathFor(PRESENTATION), serialize(presRels.doc));
   base.file('[Content_Types].xml', serialize(baseCT.doc));
   if (base.file('docProps/app.xml')) {
     const app = await base.file('docProps/app.xml')!.async('string');
