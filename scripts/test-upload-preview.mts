@@ -11,6 +11,8 @@ import { disposableSchema } from './lib/test-database';
 
 const env = process.env;
 const localDb = ['localhost', '127.0.0.1'].includes(env.SV_DB_HOST ?? '') && env.SV_DB_SSL === 'disable';
+// With a local test database, a brand-new schema for this run, made before anything queries it (Alina's review #11).
+const testDb = localDb ? await disposableSchema('upload_preview') : null;
 for (const k of ['SV_SUPABASE_URL', 'SV_SUPABASE_PUBLISHABLE_KEY', 'SV_STORAGE_EMAIL', 'SV_STORAGE_PASSWORD', 'SV_STORAGE_BUCKET', 'SV_STORAGE_PREFIX']) if (localDb) env[k] ??= 'unused-in-this-test';
 
 const { previewUpload, previewImage, cachedPreviewDir } = await import('../features/slide-vault/server/services/upload-preview');
@@ -126,8 +128,6 @@ check(gone.status === 404, 'an expired or unknown preview is a 404');
 
 // ---- Tags saved with an upload (local database only)
 if (localDb) {
-  // A brand-new schema for this part only, dropped at the end (Alina's review #11).
-  const testDb = await disposableSchema('upload_preview');
   const { sql } = await import('../features/slide-vault/server/db');
   const { addUploadTags } = await import('../features/slide-vault/server/tags');
   await sql(readFileSync(path.resolve(import.meta.dirname, '../features/slide-vault/server/sql/schema.sql'), 'utf8'));
@@ -137,10 +137,10 @@ if (localDb) {
   const rows = await sql<{ target_kind: string; tag: string; added_by: string }>('select target_kind, tag, added_by from free_tags order by tag');
   check(n === 2 && rows.length === 2 && rows.some((r) => r.target_kind === 'deck' && r.tag === 'Healthcare') && rows.some((r) => r.target_kind === 'slide' && r.tag === 'Team') && rows.every((r) => r.added_by === 'Pat Doe'),
     'upload tags: deck and slide tags saved by who uploaded; blanks, too-long, repeats and unknown slides skipped', rows);
-  await testDb.drop();
 } else {
   console.log('Skipped the upload-tags part: no local test database (SV_DB_HOST=localhost, SV_DB_SSL=disable).');
 }
 
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll upload preview checks passed');
+await testDb?.drop();
 process.exit(failures ? 1 : 0);

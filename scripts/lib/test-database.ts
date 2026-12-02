@@ -55,8 +55,16 @@ export async function disposableSchema(suite: string, env: Record<string, string
   } finally {
     await client.end();
   }
-  // Everything after this, the app's own connections included, works in the new schema.
+  // Everything after this, the app's own connections included, works in the new schema. A pool the app already
+  // opened has connections set to the old schema, so it is closed and the next query opens a fresh one.
   env.SV_DB_SCHEMA = name;
+  const shared = (globalThis as typeof globalThis & { __slidevaultDb?: { pool?: pg.Pool; prepared?: unknown } }).__slidevaultDb;
+  if (shared?.pool) {
+    const old = shared.pool;
+    delete shared.pool;
+    delete shared.prepared;
+    await old.end().catch(() => {});
+  }
   console.log(`Test schema for this run: ${name}`);
 
   let dropped = false;
