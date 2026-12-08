@@ -24,6 +24,7 @@ import { ArchiveView } from './ArchiveView';
 import { PackDialog } from './Packs';
 import { Tour } from './Tour';
 import { HistoryButtons } from './HistoryButtons';
+import { NavLoading } from './NavLoading';
 import { LeaveUploadDialog } from './LeaveUploadDialog';
 import { UnsavedDeckDialog } from './UnsavedDeckDialog';
 import { AiAskDialog } from './AiAskDialog';
@@ -58,6 +59,7 @@ import './styles/auth.css';
 import './styles/tour.css';
 import './styles/packs.css';
 import './styles/create.css';
+import './styles/nav-loading.css';
 import './styles/ai-ask.css';
 import './styles/fold-panel.css';
 
@@ -401,6 +403,7 @@ function Workspace({ header }: { header?: ReactNode }) {
       <div className="sr-only" aria-live="polite">
         {announcement}
       </div>
+      <NavLoading />
       <Tour />
       <ActivityOptInAsk />
       <Lightbox />

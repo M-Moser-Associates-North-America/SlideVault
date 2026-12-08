@@ -138,3 +138,9 @@
 
 @media (pointer: coarse) {
 .slidevault .save-tg::after { content: ""; position: absolute; inset: -6px; } }
+
+/* The card that was just pressed, while its page is on the way (NavLoading.tsx): an orange edge, and a spinner over a deck's pictures. */
+.slidevault .vcard.is-going { box-shadow: 0 0 0 2px var(--sv-brand); }
+.slidevault .vcard.is-going .mosaic { position: relative; overflow: hidden; }
+.slidevault .vcard.is-going .mosaic::after { content: ""; position: absolute; inset: 0; margin: auto; width: 28px; height: 28px; border-radius: 50%; border: 3px solid color-mix(in srgb, var(--sv-brand) 30%, transparent); border-top-color: var(--sv-brand); box-shadow: 0 0 0 100vmax color-mix(in srgb, var(--sv-surface) 60%, transparent); animation: sv-spin 0.8s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .slidevault .vcard.is-going .mosaic::after { animation-duration: 2.4s; } }
