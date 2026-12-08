@@ -138,6 +138,8 @@ export function Lightbox() {
   } else if (!preview && seen.slide) {
     setSeen({ slide: null, index: 0, from: null, dir: null });
   }
+  /* Full screen ends with the preview, so the next one does not open with it still behind. */
+  if (!preview && zoomed) setZoomed(false);
   const preview_img = (sl: SlideSummary) => <PreviewPicture key={sl.id} src={runtime.assetUrl(sl.previewPath)} alt={sl === slide ? sl.title : ''} />;
 
   /* Keep the current slide in view in the filmstrip. */
@@ -153,7 +155,10 @@ export function Lightbox() {
       className="slidevault sv-dialog wide"
       data-theme={runtime.theme}
       aria-labelledby="sv-lb-title"
-      onClose={closePreview}
+      /* Pop-ups opened from inside the preview (full screen, tags) send their close up here too: only our own counts. */
+      onClose={(e) => {
+        if (e.target === e.currentTarget) closePreview();
+      }}
       onClick={backdropClose(closePreview)}
       onKeyDown={(e) => {
         if (e.ctrlKey || e.metaKey || e.altKey) return;
