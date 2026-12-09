@@ -1,7 +1,7 @@
 'use client';
 
 import { Button } from './ui/Button';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ACTIONS, EVENTS, Joyride, STATUS, type EventData, type Step, type TooltipRenderProps } from 'react-joyride';
 import { endTour, startTour, useTourOpen } from '../client/tour-store';
 import { useTipSeen } from '../client/tip-store';
@@ -15,8 +15,28 @@ const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() 
 
 /** The tour's card, in the workspace's own styles (Joyride handles placement, spotlight, scrolling and focus). */
 function TourCard({ index, size, step, isLastStep, backProps, primaryProps, skipProps, closeProps, tooltipProps }: TooltipRenderProps) {
+  const card = useRef<HTMLDivElement>(null);
+  /* Shrink the card to its longest line of text (or its buttons), so the padding is the same on the left and the right. */
+  useLayoutEffect(() => {
+    const el = card.current;
+    if (!el) return;
+    el.style.removeProperty('--tour-w');
+    const box = el.getBoundingClientRect();
+    const css = getComputedStyle(el);
+    let right = 0;
+    for (const text of el.querySelectorAll('h2, .tour-t, .tour-n')) {
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      for (const line of range.getClientRects()) right = Math.max(right, line.right - box.left);
+    }
+    const acts = el.querySelector<HTMLElement>('.tour-acts');
+    const [skip, nav] = acts ? [acts.children[0] as HTMLElement, acts.children[1] as HTMLElement] : [];
+    if (skip && nav) right = Math.max(right, parseFloat(css.borderLeftWidth) + skip.offsetLeft + skip.offsetWidth + parseFloat(getComputedStyle(acts!).columnGap || '0') + nav.offsetWidth);
+    const fit = Math.ceil(right + parseFloat(css.paddingRight) + parseFloat(css.borderRightWidth));
+    if (fit < box.width) el.style.setProperty('--tour-w', `${fit}px`);
+  }, [index, step]);
   return (
-    <div className="tour-pop" {...tooltipProps} aria-labelledby="tour-title">
+    <div className="tour-pop" ref={card} {...tooltipProps} aria-labelledby="tour-title">
       <Button variant="ghost" iconOnly size="sm" className="tour-x" {...closeProps} aria-label="Close tour" title="Close tour (Esc)">
         <Icon name="x" />
       </Button>
